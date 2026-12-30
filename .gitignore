@@ -1,0 +1,26 @@
+/target/
+/node_modules/
+/dist/
+/src-tauri/gen/
+/test-results/
+*.log
+*.sqlite*
+.DS_Store
+
+/src-tauri/icons/android/
+/src-tauri/icons/ios/
+/local-assets/
+
+# Local 3D assets and animation libraries
+*.[gG][lL][bB]
+*.[gG][lL][tT][fF]
+*.[fF][bB][xX]
+*.blend
+*.blend[0-9]*
+*.vrm
+*.res
+*.usdz
+*.dae
+*.obj
+*.bvh
+__pycache__/

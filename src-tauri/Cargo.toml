@@ -1,0 +1,19 @@
+[package]
+name = "motion-desk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "motion-desk"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+motion-library = { path = "../crates/library" }
+motion-bridge = { path = "../crates/bridge" }
+serde_json = "1"
+
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>动览 · 动作对比台</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/src/style.css" />
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 34 34" style="fill: currentColor; stroke: none">
+          <path d="M9 4h5L5 30H0z" opacity=".48" />
+          <path d="M17 4h5l-9 26H8z" opacity=".77" />
+          <path d="M25 4l9 13-18 13z" /></svg
+        >动览<small>MOTION</small>
+      </div>
+      <div id="status" class="flex"><i></i>本地预览</div>
+      <label id="watchLabel" hidden
+        ><input type="checkbox" id="watch" checked />跟随文件更新</label
+      ><button id="newVer" hidden data-i="refresh">载入新版</button
+      ><button id="compare" hidden data-i="split">对比上版</button
+      ><button id="help" data-i="help" title="操作指南"></button
+      ><button id="open" data-i="folder">打开 GLB</button
+      ><input type="file" multiple accept=".glb" id="file" hidden />
+    </header>
+    <aside>
+      <div class="row" style="padding: 0 5px">
+        <h2>动作库</h2>
+        <span class="count" id="count">0</span>
+        <div class="flex"></div>
+        <button id="multi">多选</button>
+      </div>
+      <div class="search">
+        <i data-i="search"></i
+        ><input
+          class="flex"
+          id="search"
+          placeholder="搜索动作、文件或标签"
+          aria-label="搜索动作、文件或标签"
+        />
+      </div>
+      <div id="list"></div>
+      <button class="accent" id="place" hidden>放入对比区</button>
+      <div id="guide" class="minor">
+        拖动动作到右侧画面<br />拖动格子标题可交换位置
+      </div>
+    </aside>
+    <main>
+      <div class="row" id="toolbar">
+        <div class="tabs" id="views">
+          <button id="angle">斜侧</button><button id="front">正面</button
+          ><button id="side">侧面</button><button id="back">背面</button>
+        </div>
+        <div class="sep"></div>
+        <button id="bones" title="显示或隐藏骨骼" data-i="bone">
+          <span>骨骼</span>
+        </button>
+        <div class="flex"></div>
+        <button id="tagButton" data-i="tag" title="给选中动作加标签">
+          <span>标签</span></button
+        ><button id="reset" title="重置角度和缩放" data-i="reset"></button>
+        <div class="tabs" id="layouts">
+          <button data-grid="1" data-i="one">单格</button
+          ><button data-grid="2" data-i="split">双格</button
+          ><button data-grid="4" data-i="four">四格</button
+          ><button data-grid="6" data-i="six">六格</button>
+        </div>
+      </div>
+      <div id="stage">
+        <div id="backdrops"></div>
+        <canvas id="cv"></canvas>
+        <div id="tiles"></div>
+        <div id="toast" role="status"></div>
+      </div>
+      <div class="transport">
+        <button id="prev" data-i="prev" title="往前 1/30 秒"></button
+        ><button id="play" title="播放或暂停（空格）"></button
+        ><button id="next" data-i="next" title="往后 1/30 秒"></button
+        ><span id="time"></span
+        ><input
+          class="flex"
+          type="range"
+          min="0"
+          max="10000"
+          id="bar"
+          aria-label="同步进度"
+        /><button
+          data-i="loop"
+          id="loop"
+          class="active"
+          title="循环播放"
+        ></button
+        ><select id="speed" aria-label="播放速度">
+          <option value=".25">0.25×</option>
+          <option value=".5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option></select
+        ><select id="sync" aria-label="对齐方式">
+          <option value="progress">按进度</option>
+          <option value="time">按时间</option>
+        </select>
+      </div>
+      <footer class="feedback">
+        <div class="target">
+          <span class="badge" id="letter"></span
+          ><span id="target" class="cut"></span>
+        </div>
+        <div class="sep"></div>
+        <input
+          class="flex"
+          id="note"
+          maxlength="1800"
+          placeholder="告诉 AI 哪里要改，例如「落地时左脚别往前滑」"
+          aria-label="修改意见"
+        /><button id="copy" data-i="copy">复制给 AI</button>
+      </footer>
+    </main>
+    <dialog id="helpDlg">
+      <h2>怎样对比动作</h2>
+      <p>
+        从动作库拖到任一格，或选中格子再点动作。点「多选」勾选最多 6
+        个，一起拖入。拖动标题交换位置，双击画面放大或返回。
+      </p>
+      <p>
+        拖动画面旋转，滚轮缩放。空格播放，方向键逐步查看。按进度会对齐起点和终点，按时间会让短动作停在末尾。
+      </p>
+      <p>
+        点选一格写意见，复制给 AI
+        会带上动作和时间点。打开文件后，可载入新版并对比上版。仅支持资源内嵌、无额外压缩的
+        GLB。
+      </p>
+      <p>
+        标签会保存在本机，再次打开相同文件即可恢复。文件列表和反馈只在本次打开时保留。
+      </p>
+      <button class="accent" id="hideHelp">知道了</button>
+    </dialog>
+    <dialog id="manual">
+      <b>复制下面的内容，粘贴到 AI 对话</b
+      ><textarea rows="8" readonly id="text"></textarea
+      ><button class="accent" id="close">关闭</button>
+    </dialog>
+    <dialog id="tagDlg">
+      <form id="tagForm">
+        <h2 id="tagTitle">管理标签</h2>
+        <p>用逗号分隔，保存后可在左侧搜索标签。</p>
+        <input
+          type="text"
+          id="tags"
+          placeholder="例如：移动，左脚，待调整"
+          autocomplete="off"
+        />
+        <p id="tagError" role="alert"></p>
+        <div class="row">
+          <button type="button" id="cancelTags">取消</button
+          ><button class="accent">保存标签</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

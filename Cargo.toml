@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/library", "crates/bridge", "src-tauri"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "s"
+strip = true

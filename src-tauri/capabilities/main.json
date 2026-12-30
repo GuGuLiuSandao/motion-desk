@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Main window only",
+  "windows": ["main"],
+  "permissions": []
+}

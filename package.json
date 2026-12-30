@@ -1,0 +1,28 @@
+{
+  "name": "motion-desk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "vite build",
+    "desktop": "tauri dev",
+    "bundle": "npm run cli && tauri build --bundles app",
+    "tauri": "tauri",
+    "test": "node tests/review.mjs",
+    "format": "prettier --write src index.html tests",
+    "bundle:windows": "npm run cli && tauri build --bundles nsis",
+    "cli": "cargo build --release -p motion-bridge"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.0.1",
+    "@tauri-apps/api": "^2.8.0",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.8.0",
+    "playwright-core": "^1.56.1",
+    "prettier": "^3.6.0",
+    "vite": "^7.3.0"
+  }
+}
