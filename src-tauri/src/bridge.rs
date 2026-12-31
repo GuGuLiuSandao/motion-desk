@@ -40,9 +40,9 @@ impl Bridge {
     }
 }
 impl Mailbox {
-    fn take(&mut self, watch: bool) -> io::Result<Option<Job>> {
+    fn take(&mut self, watch: bool, ready: bool) -> io::Result<Option<Job>> {
         if let Some(job) = &self.pending {
-            if job.created + TIMEOUT > now() {
+            if job.created.saturating_add(TIMEOUT) > now() {
                 return Ok(None);
             }
             self.pending = None;
@@ -50,9 +50,19 @@ impl Mailbox {
         let path = self.dir.join("request.json");
         if path.exists() {
             let data = fs::read(&path)?;
+            let parsed = serde_json::from_slice::<Job>(&data);
+            // Status is read-only and should work in an open review dialog.
+            if !ready
+                && let Ok(job) = &parsed
+                && job.op != "status"
+                && job.created.saturating_add(TIMEOUT) > now()
+            {
+                return Ok(None);
+            }
+            // Consume a broken request once, instead of failing every poll.
             fs::remove_file(path)?;
-            let j: Job = serde_json::from_slice(&data)?;
-            if j.created + TIMEOUT <= now()
+            let j = parsed?;
+            if j.created.saturating_add(TIMEOUT) <= now()
                 || j.id.is_empty()
                 || !j.id.bytes().all(|c| c.is_ascii_digit() || c == b'-')
             {
@@ -60,15 +70,14 @@ impl Mailbox {
             }
             return Ok(Some(j));
         }
-        if watch
+        if ready
+            && watch
             && let Some(w) = self.watching.as_mut()
             && let Some(value) = stamp(&w.path)
         {
             if value == w.current || value.1 == 0 {
                 w.pending = None
             } else if w.pending == Some(value) {
-                w.current = value;
-                w.pending = None;
                 return Ok(Some(Job {
                     id: "auto".into(),
                     op: "watch".into(),
@@ -92,9 +101,10 @@ pub fn next_job(
     state: State<'_, Bridge>,
     window: WebviewWindow,
     watch: bool,
+    ready: bool,
 ) -> Result<Option<Value>, String> {
     let mut b = state.0.lock().map_err(|_| "bridge busy")?;
-    let Some(j) = b.take(watch).map_err(|e| e.to_string())? else {
+    let Some(j) = b.take(watch, ready).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
     if j.op != "watch" && j.op != "status" {
@@ -102,7 +112,15 @@ pub fn next_job(
         let _ = window.show();
         let _ = window.set_focus();
     }
-    let data = json!({"id":j.id,"op":j.op,"name":j.path.as_deref().and_then(Path::file_name).and_then(|n|n.to_str()),"picks":j.picks,"tags":j.tags,"watch":j.watch,"paused":j.paused});
+    let data = json!({
+        "id": j.id,
+        "op": j.op,
+        "name": j.path.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()),
+        "picks": j.picks,
+        "tags": j.tags,
+        "watch": j.watch,
+        "paused": j.paused,
+    });
     b.pending = Some(j);
     Ok(Some(data))
 }
@@ -133,6 +151,19 @@ pub fn job_done(state: State<'_, Bridge>, id: String, mut result: Value) -> Resu
         return Err("请求已过期".into());
     };
     let job = job.clone();
+    if job.op == "watch" {
+        // The editor may have gained focus during a slow read. In this case
+        // leave the stamp pending so the same revision can be offered later.
+        if result["deferred"] == true {
+            b.pending = None;
+            return Ok(());
+        }
+        if let Some(w) = b.watching.as_mut()
+            && let Some(stamp) = w.pending.take()
+        {
+            w.current = stamp;
+        }
+    }
     if job.op == "watch" || job.op == "show" {
         b.watch_error = result
             .get("error")
@@ -140,12 +171,20 @@ pub fn job_done(state: State<'_, Bridge>, id: String, mut result: Value) -> Resu
             .map(str::to_owned);
     }
     if job.op == "status" {
-        result["watchError"] = json!(b.watch_error);
-        result["watching"] = json!(b.watching.is_some());
+        // The UI can pause following or replace a watched file with a new
+        // source. A stale path in the mailbox is not an active subscription.
+        let watching = b.watching.is_some() && result["watching"].as_bool().unwrap_or(true);
+        result["watchError"] = if watching {
+            json!(b.watch_error)
+        } else {
+            Value::Null
+        };
+        result["watching"] = json!(watching);
         result["dirty"] = json!(
-            b.watching
-                .as_ref()
-                .is_some_and(|w| stamp(&w.path) != Some(w.current))
+            watching
+                && b.watching
+                    .as_ref()
+                    .is_some_and(|w| stamp(&w.path) != Some(w.current))
         );
     }
     if job.op != "watch" {
@@ -162,4 +201,46 @@ pub fn job_done(state: State<'_, Bridge>, id: String, mut result: Value) -> Resu
     }
     b.pending = None;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialogs_defer_changes_but_allow_status_and_recover_from_bad_requests() {
+        let dir = std::env::temp_dir().join(format!("motion-mailbox-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut mailbox = Mailbox {
+            _lock: lock(&dir, "viewer.lock").unwrap(),
+            dir: dir.clone(),
+            pending: None,
+            watching: None,
+            watch_error: None,
+        };
+        let request = dir.join("request.json");
+        let mut job = Job {
+            id: "123-4".into(),
+            op: "show".into(),
+            path: None,
+            picks: vec![],
+            tags: vec![],
+            paused: true,
+            watch: false,
+            created: now(),
+        };
+        write_json(&request, &job).unwrap();
+        assert!(mailbox.take(false, false).unwrap().is_none());
+        assert!(request.is_file());
+        assert_eq!(mailbox.take(false, true).unwrap().unwrap().op, "show");
+        fs::write(&request, b"{").unwrap();
+        assert!(mailbox.take(false, false).is_err());
+        assert!(!request.exists());
+        job.op = "status".into();
+        write_json(&request, &job).unwrap();
+        assert_eq!(mailbox.take(false, false).unwrap().unwrap().op, "status");
+        drop(mailbox);
+        fs::remove_file(dir.join("viewer.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

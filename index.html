@@ -13,18 +13,35 @@
           <path d="M9 4h5L5 30H0z" opacity=".48" />
           <path d="M17 4h5l-9 26H8z" opacity=".77" />
           <path d="M25 4l9 13-18 13z" /></svg
-        >动览<small>MOTION</small>
+        >动览<small>MOTION DESK</small>
       </div>
-      <div id="status" class="flex"><i></i>本地预览</div>
-      <label id="watchLabel" hidden
-        ><input type="checkbox" id="watch" checked />跟随文件更新</label
+      <button
+        id="railToggle"
+        data-i="rail"
+        title="收起动作库（\）"
+        aria-controls="library"
+        aria-expanded="true"
+      ></button>
+      <div id="status" class="flex">
+        <i></i><span id="statusText">本地工作台</span>
+      </div>
+      <button id="switchVersion" hidden data-i="switchVersion">
+        <span></span>
+      </button>
+      <label id="watchLabel" title="跟随文件更新" hidden
+        ><input
+          type="checkbox"
+          id="watch"
+          checked
+          aria-label="跟随文件更新"
+        /><span>跟随文件更新</span></label
       ><button id="newVer" hidden data-i="refresh">载入新版</button
-      ><button id="compare" hidden data-i="split">对比上版</button
+      ><button id="compare" hidden data-i="split"><span>对比上版</span></button
       ><button id="help" data-i="help" title="操作指南"></button
       ><button id="open" data-i="folder">打开 GLB</button
       ><input type="file" multiple accept=".glb" id="file" hidden />
     </header>
-    <aside>
+    <aside id="library">
       <div class="row" style="padding: 0 5px">
         <h2>动作库</h2>
         <span class="count" id="count">0</span>
@@ -38,12 +55,20 @@
           id="search"
           placeholder="搜索动作、文件或标签"
           aria-label="搜索动作、文件或标签"
-        />
+        /><kbd id="searchKey">/</kbd
+        ><button
+          hidden
+          id="clearSearch"
+          data-i="close"
+          title="清空搜索"
+        ></button>
       </div>
-      <div id="list"></div>
+      <div id="list" aria-label="动作列表"></div>
       <button class="accent" id="place" hidden>放入对比区</button>
       <div id="guide" class="minor">
-        拖动动作到右侧画面<br />拖动格子标题可交换位置
+        <span>拖动动作放入画面</span>
+        <span>拖动格子标题交换位置</span>
+        <button id="keys" data-i="keys">操作与快捷键 <kbd>?</kbd></button>
       </div>
     </aside>
     <main>
@@ -56,7 +81,33 @@
         <button id="bones" title="显示或隐藏骨骼" data-i="bone">
           <span>骨骼</span>
         </button>
+        <button
+          id="trail"
+          title="选中格显示前后帧残影（G）"
+          data-i="trail"
+          aria-pressed="false"
+        >
+          <span>残影</span>
+        </button>
+        <select
+          id="trailStep"
+          aria-label="前后残影间隔"
+          title="前后各采样一帧，播放时隐藏"
+          hidden
+        >
+          <option value="1">±1 帧</option>
+          <option value="3" selected>±3 帧</option>
+          <option value="5">±5 帧</option>
+          <option value="10">±10 帧</option>
+        </select>
         <div class="flex"></div>
+        <span id="cameraInfo" class="minor"></span>
+        <button
+          id="gridFloor"
+          title="显示或隐藏地面网格"
+          data-i="gridFloor"
+          aria-pressed="true"
+        ></button>
         <button id="tagButton" data-i="tag" title="给选中动作加标签">
           <span>标签</span></button
         ><button id="reset" title="重置角度和缩放" data-i="reset"></button>
@@ -71,50 +122,220 @@
         <div id="backdrops"></div>
         <canvas id="cv"></canvas>
         <div id="tiles"></div>
+        <div id="welcome" hidden>
+          <svg class="welcomeArt" viewBox="0 0 210 108" aria-hidden="true">
+            <defs>
+              <g
+                id="pose"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <circle cx="12" cy="-28" r="6" stroke-width="3" />
+                <path
+                  d="M7 -17L-3 3m7-14 -16 3 -7 12m23-15 10 11 14-6M-3 3l-10 17 -20 -2M-3 3l19 9 8 20h7"
+                  stroke-width="4"
+                />
+              </g>
+            </defs>
+            <path
+              d="M13 90H197M26 98H184"
+              stroke="currentColor"
+              opacity=".25"
+            />
+            <use href="#pose" x="55" y="53" opacity=".2" />
+            <use href="#pose" x="80" y="53" opacity=".4" />
+            <use href="#pose" x="105" y="53" />
+            <path
+              d="M139 22h16v16m0 33v15h-16M69 22H53v16m0 33v15h16"
+              stroke="currentColor"
+              opacity=".55"
+            />
+          </svg>
+          <h1>拖入 GLB，开始评审</h1>
+          <p>同时查看最多 6 段动作，文件仅在本机打开</p>
+          <button id="welcomeOpen" data-i="folder">选择本地文件</button>
+        </div>
+        <div id="loading" role="status" hidden>
+          <i></i><span class="cut"></span>
+        </div>
         <div id="toast" role="status"></div>
       </div>
-      <div class="transport">
-        <button id="prev" data-i="prev" title="往前 1/30 秒"></button
-        ><button id="play" title="播放或暂停（空格）"></button
-        ><button id="next" data-i="next" title="往后 1/30 秒"></button
-        ><span id="time"></span
-        ><input
-          class="flex"
-          type="range"
-          min="0"
-          max="10000"
-          id="bar"
-          aria-label="同步进度"
-        /><button
-          data-i="loop"
-          id="loop"
-          class="active"
-          title="循环播放"
-        ></button
-        ><select id="speed" aria-label="播放速度">
-          <option value=".25">0.25×</option>
-          <option value=".5">0.5×</option>
-          <option value="1" selected>1×</option>
-          <option value="1.5">1.5×</option>
-          <option value="2">2×</option></select
-        ><select id="sync" aria-label="对齐方式">
-          <option value="progress">按进度</option>
-          <option value="time">按时间</option>
-        </select>
-      </div>
+      <section class="transport" aria-label="播放与定位">
+        <div class="controls">
+          <select
+            id="sync"
+            aria-label="播放范围与同步方式"
+            title="切换独立、同秒或等比联动（L）"
+          >
+            <option value="single">当前格</option>
+            <option value="time">联动 · 原速</option>
+            <option value="progress">联动 · 等比</option>
+          </select>
+          <div class="stepGroup">
+            <button id="prev" data-i="prev" title="前一帧（←）"></button>
+            <button id="play" title="播放或暂停（空格）"></button>
+            <button id="next" data-i="next" title="后一帧（→）"></button>
+          </div>
+          <div id="time"><b>0.00</b><span> / 0.00 s</span></div>
+          <label class="frameEntry" title="输入帧号后回车定位，首帧为 0"
+            >F<input
+              id="frame"
+              inputmode="numeric"
+              autocomplete="off"
+              aria-label="跳转到帧"
+              maxlength="9"
+              value="0"
+          /></label>
+          <select
+            id="fps"
+            title="逐帧查看的参考帧率"
+            aria-label="参考帧率"
+          ></select>
+          <div class="flex"></div>
+          <button id="all" title="全部播放或暂停（Shift + 空格）">
+            全部播放
+          </button>
+          <div class="rangeTools">
+            <button
+              id="markIn"
+              aria-label="设置入点"
+              title="设置入点（I）"
+              data-i="in"
+            >
+              入
+            </button>
+            <button
+              id="markOut"
+              aria-label="设置出点"
+              title="设置出点（O）"
+              data-i="out"
+            >
+              出
+            </button>
+            <button
+              id="clearRange"
+              data-i="clear"
+              title="清除区间（X）"
+            ></button>
+          </div>
+          <button
+            data-i="loop"
+            id="loop"
+            class="active"
+            title="循环播放"
+          ></button>
+          <select id="speed" aria-label="播放速度">
+            <option value=".25">0.25×</option>
+            <option value=".5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+        </div>
+        <div class="timeline">
+          <div id="ticks" aria-hidden="true"></div>
+          <div id="rail">
+            <div id="window" hidden>
+              <button
+                id="trimStart"
+                class="trim"
+                role="slider"
+                aria-label="调整入点"
+                title="拖动或用方向键调整入点"
+              ></button
+              ><button
+                id="trimEnd"
+                class="trim"
+                role="slider"
+                aria-label="调整出点"
+                title="拖动或用方向键调整出点"
+              ></button>
+            </div>
+            <div id="stops"></div>
+            <div id="pins"></div>
+          </div>
+          <output id="seekHint" hidden></output>
+          <input
+            type="range"
+            min="0"
+            max="10000"
+            value="0"
+            id="bar"
+            aria-label="播放进度"
+          />
+        </div>
+        <div class="scopeLine">
+          <span id="scope"></span><span id="policy" class="cut"></span>
+          <span id="rangeInfo"></span><span class="flex"></span
+          ><span id="focusTime" hidden></span
+          ><span id="hint">← → 逐帧　·　空格 播放</span>
+          <input
+            type="range"
+            id="overview"
+            min="0"
+            max="10000"
+            value="0"
+            hidden
+            title="全片定位 · 绿色区间为当前帧刻度范围"
+            aria-label="全片定位"
+          />
+          <button
+            id="detail"
+            data-i="search"
+            aria-pressed="false"
+            title="切换全轴与帧刻度（Z）"
+            aria-label="切换帧刻度"
+          >
+            <span>帧刻度</span>
+          </button>
+        </div>
+      </section>
       <footer class="feedback">
         <div class="target">
           <span class="badge" id="letter"></span
           ><span id="target" class="cut"></span>
         </div>
+        <button id="pin" data-i="pin" hidden title="回到意见画面">
+          <span></span>
+        </button>
         <div class="sep"></div>
         <input
           class="flex"
           id="note"
           maxlength="1800"
-          placeholder="告诉 AI 哪里要改，例如「落地时左脚别往前滑」"
+          autocomplete="off"
+          placeholder="写下这一帧的修改意见…"
           aria-label="修改意见"
-        /><button id="copy" data-i="copy">复制给 AI</button>
+        />
+        <button
+          id="newNote"
+          hidden
+          data-i="add"
+          title="在当前帧新建意见（N）"
+        ></button>
+        <button
+          id="saveNote"
+          data-i="save"
+          title="保存意见到本机（Ctrl + Enter）"
+        >
+          <span>保存</span>
+        </button>
+        <button id="reviews" data-i="notes" title="已保存的意见">
+          <span>意见</span><b>0</b>
+        </button>
+        <button
+          id="history"
+          hidden
+          data-i="history"
+          title="历史意见"
+          aria-label="历史意见"
+        ></button>
+        <button id="copy" data-i="copy" title="复制给 AI">
+          <span>复制给 AI</span>
+        </button>
       </footer>
     </main>
     <dialog id="helpDlg">
@@ -124,17 +345,84 @@
         个，一起拖入。拖动标题交换位置，双击画面放大或返回。
       </p>
       <p>
-        拖动画面旋转，滚轮缩放。空格播放，方向键逐步查看。按进度会对齐起点和终点，按时间会让短动作停在末尾。
+        拖动画面旋转，滚轮缩放。联动原速按秒对齐，短动作到尾帧等待。等比联动按完成比例对齐。切回独立会暂停并保留各格位置。
       </p>
+      <dl class="shortcuts">
+        <dt>当前范围播放 / 全部播放</dt>
+        <dd>空格 / Shift + 空格</dd>
+        <dt>逐帧 / 跳 10 帧</dt>
+        <dd>← → / Shift + ← →</dd>
+        <dt>放大时间轴并吸附到帧 / 返回全轴</dt>
+        <dd>Z</dd>
+        <dt>首尾帧 / 切换联动</dt>
+        <dd>Home · End / L</dd>
+        <dt>设入点 / 出点 / 清除区间</dt>
+        <dd>I / O / X</dd>
+        <dt>跳到入点 / 出点</dt>
+        <dd>Shift + I / O</dd>
+        <dt>选中格暂停残影</dt>
+        <dd>G　蓝色在前 · 橙色在后</dd>
+        <dt>切换本格版本 / 左右对比或返回</dt>
+        <dd>V / Shift + V</dd>
+        <dt>上一条 / 下一条已保存意见</dt>
+        <dd>[ / ]</dd>
+        <dt>选格 · 搜索 · 收起动作库</dt>
+        <dd>1 – 6　 /　 \</dd>
+        <dt>新建意见 / 保存到本机</dt>
+        <dd>N / Ctrl + Enter</dd>
+      </dl>
       <p>
-        点选一格写意见，复制给 AI
-        会带上动作和时间点。打开文件后，可载入新版并对比上版。仅支持资源内嵌、无额外压缩的
-        GLB。
-      </p>
-      <p>
-        标签会保存在本机，再次打开相同文件即可恢复。文件列表和反馈只在本次打开时保留。
+        参考帧率只用于定位，首帧为
+        0。意见绑定落笔时的画面。已保存的意见和标签可在重开相同文件后恢复，草稿只留在本次窗口。复制给
+        AI 仅复制文字。
       </p>
       <button class="accent" id="hideHelp">知道了</button>
+    </dialog>
+    <dialog id="drafts">
+      <h2>历史意见</h2>
+      <p>仅在本次窗口中保留最近 50 条被替换的意见。</p>
+      <select
+        id="draftList"
+        aria-label="选择历史意见"
+        style="max-width: 100%"
+      ></select>
+      <textarea
+        id="draftText"
+        aria-label="原版反馈"
+        rows="8"
+        readonly
+      ></textarea>
+      <button id="restoreDraft">恢复到原帧</button>
+      <button id="copyDraft" class="accent">复制原版反馈</button>
+      <button id="closeDrafts">关闭</button>
+    </dialog>
+    <dialog id="reviewDlg" aria-labelledby="reviewTitle">
+      <div class="row">
+        <h2 id="reviewTitle" class="flex">已保存的意见</h2>
+        <button id="closeReviews" data-i="close" title="关闭"></button>
+      </div>
+      <p id="reviewSummary"></p>
+      <div class="reviewTools row" id="reviewTools">
+        <div class="search flex">
+          <i data-i="search"></i
+          ><input
+            id="findNote"
+            type="search"
+            class="flex"
+            placeholder="筛选动作或意见"
+            aria-label="筛选动作或意见"
+          />
+        </div>
+        <button id="onlyClip" aria-pressed="false">当前动作</button>
+      </div>
+      <div id="reviewList"></div>
+      <p id="reviewError" role="alert"></p>
+      <div class="row" id="reviewActions">
+        <span class="flex minor">仅复制当前筛选结果</span
+        ><button class="accent" id="copyNotes" data-i="copy">
+          <span>复制意见</span>
+        </button>
+      </div>
     </dialog>
     <dialog id="manual">
       <b>复制下面的内容，粘贴到 AI 对话</b

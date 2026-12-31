@@ -93,4 +93,34 @@ export async function checkSizes(browser, url) {
     await page.close();
   }
   console.log("Passed: 24 viewport, layout and display scale combinations");
+  const mobile = await browser.newPage({
+    viewport: { width: 400, height: 720 },
+  });
+  await mobile.goto(url);
+  await mobile.click('[data-grid="6"]');
+  await mobile.setInputFiles(
+    "#file",
+    [1, 4, 1.5, 2, 2.5, 3].map((d, i) => ({
+      ...inputFile(1, d),
+      name: "animation" + i + ".glb",
+    })),
+  );
+  await mobile.locator(".cellPlay").nth(5).waitFor();
+  for (const mode of ["single", "progress", "time"]) {
+    await mobile.selectOption("#sync", mode);
+    await mobile.fill("#bar", "6000");
+    const fits = await mobile.locator(".readout").evaluateAll(
+      (nodes) =>
+        nodes.length === 6 &&
+        nodes.every((n) => {
+          const box = n.getBoundingClientRect(),
+            cell = n.closest(".cell").getBoundingClientRect();
+          return (
+            box.right <= cell.right && box.left >= cell.left && box.height < 17
+          );
+        }),
+    );
+    assert.ok(fits, "six-cell timing overflow in " + mode);
+  }
+  await mobile.close();
 }

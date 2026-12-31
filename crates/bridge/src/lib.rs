@@ -36,11 +36,23 @@ pub fn write_json(file: &Path, data: &impl Serialize) -> io::Result<()> {
     fs::write(&tmp, serde_json::to_vec(data)?)?;
     fs::rename(tmp, file)
 }
-pub fn handoff_dir() -> io::Result<PathBuf> {
-    let dir = dirs::data_local_dir()
+// A per-process override lets tests run a separate workbench without
+// opening the operator's library or posting jobs to a live review window.
+pub fn data_dir() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("MOTION_DESK_DATA_DIR") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(io::Error::other("MOTION_DESK_DATA_DIR 必须是绝对路径"));
+        }
+        return Ok(path);
+    }
+    Ok(dirs::data_local_dir()
         .ok_or_else(|| io::Error::other("找不到本机数据目录"))?
-        .join(APP_ID)
-        .join("bridge");
+        .join(APP_ID))
+}
+
+pub fn handoff_dir() -> io::Result<PathBuf> {
+    let dir = data_dir()?.join("bridge");
     fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {
@@ -63,6 +75,13 @@ pub fn lock(dir: &Path, name: &str) -> io::Result<File> {
 // Read only the JSON chunk. Listing a large animation pack requires no GPU.
 pub fn clips(file: &Path) -> io::Result<Vec<String>> {
     let bad = || io::Error::other("需要完整的 GLB 2.0 文件，请检查是否仍是 Git LFS 指针");
+    let read_error = |error: io::Error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            io::Error::other("GLB 文件不完整，请等待写入完成或重新导出")
+        } else {
+            error
+        }
+    };
     if !file
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("glb"))
@@ -71,7 +90,7 @@ pub fn clips(file: &Path) -> io::Result<Vec<String>> {
     }
     let mut f = File::open(file)?;
     let mut h = [0; 20];
-    f.read_exact(&mut h)?;
+    f.read_exact(&mut h).map_err(read_error)?;
     let size = f.metadata()?.len();
     let num = |i| u32::from_le_bytes(h[i..i + 4].try_into().unwrap()) as usize;
     if !f.metadata()?.is_file()
@@ -85,8 +104,9 @@ pub fn clips(file: &Path) -> io::Result<Vec<String>> {
         return Err(bad());
     }
     let mut buf = vec![0; num(12)];
-    f.read_exact(&mut buf)?;
-    let json: Value = serde_json::from_slice(&buf)?;
+    f.read_exact(&mut buf).map_err(read_error)?;
+    let json: Value = serde_json::from_slice(&buf)
+        .map_err(|_| io::Error::other("无法解析 GLB 动作目录，请检查导出文件是否完整"))?;
     if json["asset"]["version"] != "2.0" {
         return Err(bad());
     }
@@ -149,6 +169,17 @@ mod tests {
         }
         assert!(select(&names, &vec!["跑".into(); 7]).is_err());
     }
+    #[test]
+    fn partial_export_reports_an_actionable_error() {
+        let path = std::env::temp_dir().join(format!("motion-partial-{}.glb", std::process::id()));
+        let mut file = File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut file, b"glTF").unwrap();
+        drop(file);
+        let error = clips(&path).unwrap_err();
+        fs::remove_file(path).unwrap();
+        assert!(error.to_string().contains("不完整"));
+    }
+
     #[test]
     fn list_clip_names_from_json_chunk() {
         let json = br#"{"asset":{"version":"2.0"},"animations":[{"name":"A"},{}]}"#;

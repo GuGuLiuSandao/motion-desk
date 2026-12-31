@@ -1,6 +1,10 @@
 // In-memory GLB for the file picker. A triangle and two keyframes are enough
 // to exercise the real loader, renderer and per-clip controls.
-export function inputFile(distance = 1) {
+export function inputFile(
+  distance = 1,
+  duration = 1,
+  names = Array.from({ length: 6 }, (_, i) => "Test " + (i + 1)),
+) {
   const data = Buffer.from(
     new Float32Array([
       -1,
@@ -22,6 +26,7 @@ export function inputFile(distance = 1) {
       0,
     ]).buffer,
   );
+  data.writeFloatLE(duration, 40);
   const json = JSON.stringify({
     asset: { version: "2.0" },
     scene: 0,
@@ -49,17 +54,21 @@ export function inputFile(distance = 1) {
         count: 2,
         type: "SCALAR",
         min: [0],
-        max: [1],
+        max: [duration],
       },
       { bufferView: 2, componentType: 5126, count: 2, type: "VEC3" },
     ],
-    animations: Array.from({ length: 6 }, (_, i) => ({
-      name: "Test " + (i + 1),
-      samplers: [{ input: 1, output: 2 }],
-      channels: [{ sampler: 0, target: { node: 0, path: "translation" } }],
-    })),
+    animations: names.length
+      ? names.map((name) => ({
+          name,
+          samplers: [{ input: 1, output: 2 }],
+          channels: [{ sampler: 0, target: { node: 0, path: "translation" } }],
+        }))
+      : undefined,
   });
-  const metadata = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
+  const metadata = Buffer.from(
+    json + " ".repeat((4 - (Buffer.byteLength(json) % 4)) % 4),
+  );
   const header = Buffer.alloc(20);
   header.write("glTF");
   header.writeUInt32LE(2, 4);

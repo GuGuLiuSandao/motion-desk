@@ -1,11 +1,25 @@
 import { checkSizes } from "./viewport.mjs";
 import { chromium } from "playwright-core";
-import { createServer } from "vite";
+import { createServer, preview } from "vite";
 import { strict as assert } from "node:assert";
 import { inputFile } from "./input.mjs";
+import { checkUpdates } from "./updates.mjs";
+import { checkPlayback } from "./playback.mjs";
+import { checkWorkflow } from "./workflow.mjs";
+import { checkTransport } from "./transport.mjs";
+import { checkLayout } from "./layout.mjs";
+import { checkVariants } from "./variants.mjs";
+import { checkPrecision } from "./precision.mjs";
 
-const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
-await server.listen();
+checkTransport();
+const production = process.argv.includes("--dist");
+const server = production
+  ? await preview({ preview: { host: "127.0.0.1" } })
+  : await createServer({
+      server: { host: "127.0.0.1", watch: null, hmr: false },
+      optimizeDeps: { entries: ["index.html"] },
+    });
+if (!production) await server.listen();
 let browser;
 try {
   browser = await chromium.launch({
@@ -13,6 +27,12 @@ try {
     headless: true,
     args: ["--enable-unsafe-swiftshader"],
   });
+  console.log(
+    "Browser:",
+    process.env.BROWSER_CHANNEL || "chrome",
+    browser.version(),
+    production ? "dist" : "dev",
+  );
   const page = await browser.newPage({
     viewport: { width: 1260, height: 790 },
   });
@@ -21,7 +41,8 @@ try {
   page.on("console", (e) => {
     if (e.type() === "error") errors.push(e.text());
   });
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(30000);
   await page.addInitScript(() => {
     Object.defineProperty(window, "showOpenFilePicker", { value: undefined });
     Object.defineProperty(navigator, "clipboard", {
@@ -110,7 +131,14 @@ try {
     "dropped.glb · V1",
   );
   assert.deepEqual(errors, []);
+  await page.close();
+  await checkPrecision(browser, server.resolvedUrls.local[0]);
+  await checkVariants(browser, server.resolvedUrls.local[0]);
+  await checkLayout(browser, server.resolvedUrls.local[0]);
+  await checkWorkflow(browser, server.resolvedUrls.local[0]);
+  await checkPlayback(browser, server.resolvedUrls.local[0]);
   await checkSizes(browser, server.resolvedUrls.local[0]);
+  await checkUpdates(browser, server.resolvedUrls.local[0]);
   console.log(
     "Passed: metadata, six views, drag-and-drop, AI feedback, playback and version comparison",
   );

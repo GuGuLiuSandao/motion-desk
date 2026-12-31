@@ -1,3 +1,17 @@
+import { createTimeline } from "./timeline.js";
+import { createReview } from "./review.js";
+import { notesFor } from "./notes.js";
+import {
+  clockState,
+  frame,
+  fraction,
+  resizeClock,
+  toggle,
+  advance,
+  positionFor,
+  notePosition,
+  clamp,
+} from "./transport.js";
 import { serveDesktop } from "./desktop.js";
 import * as T from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -15,6 +29,20 @@ const $ = (id) => document.getElementById(id),
     box: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",
   };
 Object.assign(icons, {
+  trail:
+    "M22 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M10 6a6 6 0 0 0 0 12M5 7a6 6 0 0 0 0 10",
+  rail: "M3 4h18v16H3zM10 4v16M6 8h1m-1 4h1",
+  keys: "M2 5h20v14H2zM6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8",
+  switchVersion: "M3 8h17l-5-5m6 13H4l5 5",
+  gridFloor: "M3 16l4-9h10l4 9H3zM5 12h14M11 7l-1 9m3-9 1 9M2 19h20",
+  in: "M10 4H6v16h4M20 12H10m4-4-4 4 4 4",
+  out: "M14 4h4v16h-4M4 12h10m-4-4 4 4-4 4",
+  clear: "M8 5H4v14h4M16 5h4v14h-4M9 9l6 6M15 9l-6 6",
+  save: "M5 3h12l4 4v14H3V3zM8 3v6h8V3M8 21v-7h8v7",
+  notes: "M4 4h16v13H10l-6 4V4zM8 9h8m-8 4h5",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2",
+  pin: "M7 3h10l-1 7 3 4v1H5v-1l3-4-1-7M12 15v6",
+  trash: "M4 6h16M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7",
   tag: "M3 4h9l9 9-8 8-10-10ZM8 8h.1",
   help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8c-1 .4-1 .8-1 2M12 17h.01",
   refresh: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
@@ -117,9 +145,20 @@ const angles = {
   back: [Math.PI, "背面"],
 };
 const signature = (f) => f.lastModified + "-" + f.size;
+class ImportError extends Error {}
+function checkContainer(bytes) {
+  const data = new DataView(bytes);
+  if (bytes.byteLength < 20)
+    throw new ImportError("文件不完整，请等待写入完成后再试");
+  if (data.getUint32(0, true) !== 0x46546c67 || data.getUint32(4, true) !== 2)
+    throw new ImportError("需要 GLB 2.0 文件，请检查是否为 Git LFS 指针");
+  if (data.getUint32(8, true) !== bytes.byteLength)
+    throw new ImportError("文件长度不符，请等待写入完成或重新导出");
+}
 const manager = new T.LoadingManager();
 manager.setURLModifier((url) => {
-  if (!/^(blob:|data:)/i.test(url)) throw Error("GLB 需要内嵌贴图");
+  if (!/^(blob:|data:)/i.test(url))
+    throw new ImportError("请把所有资源内嵌到 GLB 中再导入");
   return url;
 });
 const loader = new GLTFLoader(manager);
@@ -144,9 +183,12 @@ let sources = [],
   pitch = 0.14,
   zoom = 1,
   bones = false,
-  playing = false,
-  loop = true,
-  pos = 0,
+  gridFloor = true,
+  trail = false,
+  trailStep = 3,
+  fps = 30,
+  comparison = null,
+  soloLink = null,
   raf = 0,
   then = 0,
   busy = false,
@@ -160,19 +202,84 @@ const active = () => slots[focus],
     shown()
       .map((i) => slots[i])
       .filter(Boolean);
-const duration = () => Math.max(0, ...current().map((o) => o.d)),
-  span = () =>
-    $("sync").value === "time" ? duration() : active()?.d || duration();
-const at = (o) =>
-  $("sync").value === "time" ? Math.min(o.d, pos * duration()) : o.d * pos;
+const master = clockState();
+let mode = "single";
+const linked = () => mode !== "single";
+const control = () => (linked() ? master : active());
+const at = (o) => o.time;
+const playable = () => current().filter((o) => o.d);
+const running = () =>
+  linked() ? master.running : current().some((o) => o.running);
+
+function align() {
+  if (!linked()) return;
+  for (const o of current()) {
+    // Animation durations are float32. A typed 0.8 s and a 0.800000012 s
+    // tail represent the same frame in the review UI.
+    o.time =
+      mode === "time"
+        ? master.time >= o.d - 1e-6
+          ? o.d
+          : master.time
+        : fraction(master) * o.d;
+  }
+}
+function updateSpan() {
+  const visible = current();
+  for (const o of slots) if (o && !visible.includes(o)) o.running = false;
+  resizeClock(
+    master,
+    Math.max(0, ...visible.map((o) => o.d)),
+    mode === "progress",
+  );
+  if (linked() && playable().length < 2) {
+    const one = playable()[0];
+    if (one) one.running = master.running && one.time < one.d;
+    master.running = false;
+    mode = "single";
+  }
+  align();
+}
+function setMode(next) {
+  const anchor = active()?.d ? active() : playable()[0];
+  if (next === mode || !anchor) return;
+  const prior = linked() ? master : anchor;
+  const moving = running();
+  for (const o of current()) o.running = false;
+  // Changing the alignment must not rewind the group to a held short clip.
+  if (!linked())
+    master.time =
+      next === "progress" ? fraction(anchor) * master.d : anchor.time;
+  master.running = next !== "single" && moving && master.time < master.d;
+  master.rate = prior.rate;
+  master.loop = prior.loop;
+  mode = next;
+  refresh();
+}
 const actName = (s, i) =>
   s.clips[i]?.name || (s.clips.length ? "动作 " + (i + 1) : "静态模型");
 function source(raw, name) {
   const model = raw.scene,
     clips = raw.animations;
+  // Three assigns generated names to unnamed clips. Use the same one-based
+  // fallback as motionctl list so a review names the exact imported entry.
+  const definitions = raw.parser?.json.animations;
+  clips.forEach((clip, i) => {
+    if (
+      definitions &&
+      (!definitions[i]?.name || typeof definitions[i].name !== "string")
+    )
+      clip.name = "";
+    if (!Number.isFinite(clip.duration) || clip.duration < 0)
+      throw new ImportError("动作时长无效，请检查导出时间");
+  });
   model.updateMatrixWorld(true);
   const bounds = new T.Box3().setFromObject(model, true);
-  if (bounds.isEmpty()) throw Error("empty");
+  if (
+    bounds.isEmpty() ||
+    ![...bounds.min, ...bounds.max].every(Number.isFinite)
+  )
+    throw new ImportError("模型没有可见的有效几何体");
   const extent = bounds.getSize(new T.Vector3()),
     center = bounds.getCenter(new T.Vector3()),
     scale = 1.92 / (Math.max(extent.x, extent.y, extent.z) || 1);
@@ -225,10 +332,24 @@ function make(e) {
     model.traverse((n) => {
       if (n.isBone && n.name.toLowerCase() !== "root") joints.push(n);
     });
-  return { s, e, i, name, d, model, mix, group, act, note: "", joints };
+  return {
+    ...clockState(),
+    s,
+    e,
+    i,
+    name,
+    d,
+    model,
+    mix,
+    group,
+    act,
+    draft: null,
+    joints,
+  };
 }
 function free(o) {
   if (!o) return;
+  review.archive(o);
   o.mix.stopAllAction();
   o.mix.uncacheRoot(o.model);
   o.model.traverse((x) => {
@@ -255,28 +376,99 @@ function cleanup(s) {
     m.dispose();
   });
 }
-function renderOne(o, u, x, y, w, h, small = false) {
-  if (o.act) {
-    o.act.paused = false;
-    o.act.enabled = true;
-    o.act.time = u * o.d;
-    o.mix.update(0);
+const trailScene = new T.Scene();
+const trailDepth = new T.MeshBasicMaterial({ colorWrite: false });
+const trailMaterials = [0x55c4ff, 0xffa561].map(
+  (color) =>
+    new T.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    }),
+);
+function sample(o, seconds) {
+  if (!o.act) return;
+  o.act.paused = false;
+  o.act.enabled = true;
+  o.act.time = seconds;
+  o.mix.update(0);
+}
+function trailPoses(o) {
+  if (!trail || !o?.d || o !== active() || control()?.running) return [];
+  const dt = trailStep / fps;
+  return [o.time - dt, o.time + dt].map((t) =>
+    t < -1e-6 || t > o.d + 1e-6 ? null : clamp(t, 0, o.d),
+  );
+}
+// Reuse the selected rig and the current camera. Separate render passes let
+// the opaque current pose stay readable while the two neighboring poses are
+// actual animation samples, with no cloned materials or depth in other cells.
+function renderTrail(o) {
+  const poses = trailPoses(o);
+  if (!poses.length) return;
+  trailScene.add(o.group);
+  try {
+    poses.forEach((t, i) => {
+      if (t === null) return;
+      sample(o, t);
+      // A depth prepass paints the silhouette once even where limbs overlap.
+      trailScene.overrideMaterial = trailDepth;
+      renderer.render(trailScene, camera);
+      trailScene.overrideMaterial = trailMaterials[i];
+      renderer.render(trailScene, camera);
+      renderer.clearDepth();
+    });
+  } finally {
+    trailScene.remove(o.group);
+    sample(o, o.time);
   }
+}
+const subjectBounds = new T.Box3(),
+  point = new T.Vector3();
+function extendBounds(o) {
+  o.group.updateMatrixWorld(true);
+  if (o.joints.length) {
+    for (const joint of o.joints)
+      subjectBounds.expandByPoint(
+        point.setFromMatrixPosition(joint.matrixWorld),
+      );
+  } else {
+    // Props animated via node transforms can also travel far from bind pose.
+    subjectBounds.expandByObject(o.group);
+  }
+}
+function renderOne(o, u, x, y, w, h, small = false) {
+  subjectBounds.makeEmpty();
+  if (!small)
+    for (const t of trailPoses(o)) {
+      if (t === null) continue;
+      sample(o, t);
+      extendBounds(o);
+    }
+  sample(o, u * o.d);
   const aspect = w / h,
-    height = Math.max(o.s.height * 2.9, 2.45),
+    height = Math.max(o.s.height * 2.9, 2.45) * (!small && h < 210 ? 1.07 : 1),
     width = 2.7;
   let center = o.s.height;
   let tx = 0,
     tz = 0;
-  if (o.joints.length) {
-    o.group.updateMatrixWorld(true);
-    const b = new T.Box3(),
-      v = new T.Vector3();
-    for (const j of o.joints)
-      b.expandByPoint(v.setFromMatrixPosition(j.matrixWorld));
-    const mid = b.getCenter(v),
-      lim = height * 0.33;
-    center = Math.max(b.max.y - lim, Math.min(center, b.min.y + lim));
+  if (o.joints.length || o.act) {
+    extendBounds(o);
+    const b = subjectBounds,
+      mid = b.getCenter(point);
+    const upper = height * (o.joints.length ? 0.28 : 0.39);
+    center = Math.max(
+      b.max.y - upper,
+      Math.min(center, b.min.y + height * 0.35),
+    );
+    // Compact rows share the top of the image with the clip title. Leave
+    // room for hands beyond the last joint, without hiding planted feet.
+    if (!small && h < 210 && o.joints.length)
+      center = Math.max(
+        center,
+        Math.min(b.max.y - height * 0.21, b.min.y + height * 0.29),
+      );
     if (small) center = mid.y;
     const follow = (x) => (Math.abs(x) > 0.39 ? x - Math.sign(x) * 0.39 : 0);
     tx = follow(mid.x);
@@ -304,7 +496,7 @@ function renderOne(o, u, x, y, w, h, small = false) {
   camera.lookAt(tx, center, tz);
   renderer.setViewport(x, y, w, h);
   renderer.setScissor(x, y, w, h);
-  floor.visible = !small;
+  floor.visible = gridFloor && !small;
   shadow.visible = !small;
   if (bones && !small && o.s.hasBones && !o.sk) {
     o.sk = new T.SkeletonHelper(o.model);
@@ -313,6 +505,7 @@ function renderOne(o, u, x, y, w, h, small = false) {
     o.sk.material.vertexColors = false;
     o.sk.material.color.set(0x7ab820);
   }
+  if (!small) renderTrail(o);
   scene.add(o.group);
   if (!small && bones && o.sk) scene.add(o.sk);
   renderer.render(scene, camera);
@@ -329,47 +522,151 @@ function draw() {
     if (!o) continue;
     const t = at(o);
     renderOne(o, o.d ? t / o.d : 0, ...r.rect);
-    r.clock.textContent = o.d ? fmt(t) + " / " + fmt(o.d) + " s" : "";
-  }
-  $("bar").value = pos * 10000;
-  $("bar").style.setProperty("--progress", 100 * pos + "%");
-  const o = active();
-  $("time").innerHTML =
-    fmt(pos * span()) + " <span>/ " + fmt(span()) + " s</span>";
-  $("target").title = o ? o.name + "  " + fmt(at(o)) + " s" : "未选择";
-}
-function tick(now) {
-  if (!playing || document.hidden) return;
-  if (now - then >= 32) {
-    const d = span();
-    if (!d) return play(false);
-    pos += (Math.min(0.35, (now - then) / 1000) * Number($("speed").value)) / d;
-    then = now;
-    if (pos >= 1) {
-      if (loop) pos %= 1;
-      else {
-        pos = 1;
-        play(false);
-        draw();
-        return;
+    const hold = mode === "time" && o.d && t === o.d && o.d < master.d;
+    r.cell.classList.toggle("holding", !!hold);
+    const rate = linked()
+      ? master.rate * (mode === "progress" ? o.d / master.d : 1)
+      : o.rate;
+    const on = linked() ? master.running : o.running;
+    r.cell.classList.toggle("running", on && !hold && !!o.d);
+    r.cell.style.setProperty("--played", fraction(o) * 100 + "%");
+    const label = !o.d
+      ? ""
+      : hold
+        ? "尾帧"
+        : rate !== 1
+          ? (rate < 0.005 ? "<0.005" : Number(rate.toFixed(3))) + "×"
+          : "";
+    if (r.rate.textContent !== (label ? label + " · " : ""))
+      r.rate.textContent = label ? label + " · " : "";
+    const readout = o.d ? fmt(t) + " / " + fmt(o.d) + " s" : "静态";
+    if (r.readout.textContent !== readout) r.readout.textContent = readout;
+    if (r.scrub) r.scrub.value = fraction(o) * 10000;
+    if (r.legend) {
+      const poses = trailPoses(o);
+      r.legend.hidden = !poses.some((t) => t != null);
+      if (!r.legend.hidden)
+        for (let i = 0; i < 2; i++) {
+          const mark = r.legend.children[i];
+          mark.hidden = poses[i] == null;
+          mark.textContent = (i ? "后" : "前") + trailStep + " 帧";
+        }
+    }
+    if (r.button) {
+      const label = (on && !hold ? "暂停" : "播放") + letter(r.i) + " 格";
+      r.button.title = label;
+      r.button.setAttribute("aria-label", label);
+      if (r.button.dataset.label !== label) {
+        r.button.dataset.label = label;
+        r.button.innerHTML = icon(on && !hold ? "pause" : "play");
       }
     }
+  }
+  const c = control(),
+    pos = timelinePosition(c),
+    o = active();
+  $("bar").value = pos * 10000;
+  $("bar").style.setProperty("--progress", 100 * pos + "%");
+  const value = fmt(c?.time || 0),
+    end = " / " + fmt(c?.d || 0) + " s";
+  const time = $("time");
+  if (time.firstElementChild.textContent !== value)
+    time.firstElementChild.textContent = value;
+  if (time.lastElementChild.textContent !== end)
+    time.lastElementChild.textContent = end;
+  if (document.activeElement !== $("frame"))
+    $("frame").value = frame(c?.time || 0, fps, c?.d);
+  $("target").title = o ? o.name + "  " + fmt(o.time) + " s" : "未选择";
+  const on = !!c?.running;
+  if ($("play").dataset.on !== String(on)) {
+    $("play").dataset.on = String(on);
+    $("play").innerHTML = icon(on ? "pause" : "play");
+  }
+  const scope = linked()
+    ? "联动 " + playable().length + " 格"
+    : letter(focus) + " 格";
+  const moving = refs
+    .filter((r) => r.cell.classList.contains("running"))
+    .map((r) => letter(r.i));
+  const scopeLabel = linked()
+    ? scope
+    : moving.length
+      ? moving.join(" ") + " 播放中"
+      : "独立播放";
+  if ($("scope").textContent !== scopeLabel)
+    $("scope").textContent = scopeLabel;
+  const localTime = $("focusTime");
+  localTime.hidden = !linked() || !o?.d;
+  $("hint").hidden = linked();
+  if (!localTime.hidden) {
+    const text =
+      letter(focus) +
+      " 格　" +
+      fmt(o.time) +
+      " s · F" +
+      frame(o.time, fps, o.d);
+    if (localTime.textContent !== text) localTime.textContent = text;
+  }
+  $("play").title = (on ? "暂停" : "播放") + scope + "（空格）";
+  $("play").setAttribute("aria-label", $("play").title);
+  $("bar").setAttribute(
+    "aria-valuetext",
+    scope + " " + fmt(c?.time || 0) + " 秒",
+  );
+  const all = running() ? "全部暂停" : "全部播放";
+  if ($("all").textContent !== all) $("all").textContent = all;
+  $("all").disabled = !master.d;
+  $("all").hidden = linked() || playable().length < 2;
+  const description = !c?.d
+    ? o
+      ? "静态模型"
+      : "选择动作开始评审"
+    : (mode === "time"
+        ? "同秒对齐 · 短动作停在尾帧"
+        : mode === "progress"
+          ? "等比变速 · 与最长动作同步结束"
+          : "空格控制 " + letter(focus) + " 格") +
+      " · " +
+      (c.loop ? "循环" : "单次");
+  if ($("policy").textContent !== description)
+    $("policy").textContent = description;
+}
+function tick(now) {
+  if (document.hidden) {
+    raf = 0;
+    return;
+  }
+  const dt = (now - then) / 1000;
+  if (dt >= 1 / 60 - 0.001) {
+    then = now;
+    if (linked()) {
+      advance(master, dt);
+      align();
+    } else for (const o of current()) advance(o, dt);
     draw();
   }
-  raf = requestAnimationFrame(tick);
+  raf = running() ? requestAnimationFrame(tick) : 0;
+}
+function schedule() {
+  if (!running() || document.hidden) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  } else if (!raf) {
+    then = performance.now();
+    raf = requestAnimationFrame(tick);
+  }
 }
 function play(on) {
-  playing = on && !!span();
-  cancelAnimationFrame(raf);
-  then = performance.now();
-  $("play").innerHTML = icon(playing ? "pause" : "play");
-  $("play").setAttribute("aria-label", playing ? "暂停" : "播放");
-  if (playing && !document.hidden) raf = requestAnimationFrame(tick);
+  toggle(control(), on);
+  align();
+  schedule();
+  draw();
 }
 function seek(p) {
+  const c = control();
+  if (!c?.d) return;
+  c.time = clamp(p, 0, 1) * c.d;
   play(false);
-  pos = Math.max(0, Math.min(1, p));
-  draw();
 }
 function measure() {
   const a = stage.getBoundingClientRect();
@@ -384,6 +681,7 @@ function measure() {
     const b = r.cell.getBoundingClientRect();
     r.rect = [b.x - a.x, a.bottom - b.bottom, b.width, b.height];
   });
+  updateTimeline();
   draw();
 }
 new ResizeObserver(measure).observe(stage);
@@ -473,6 +771,7 @@ function list() {
       b.setAttribute("role", "button");
       b.draggable = true;
       b.title = [e.name, ...e.tags, "拖入画面"].join(" · ");
+      b.setAttribute("aria-label", e.name + " · " + fmt(e.d) + " 秒");
       const thumb = el("canvas", "thumb");
       thumb.width = thumb.height = 96;
       thumb.e = e;
@@ -502,7 +801,10 @@ function list() {
         } else put([e], focus, true);
       };
       b.onkeydown = (ev) => {
-        if (ev.key === "Enter") b.click();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          b.click();
+        }
       };
       b.ondragstart = (ev) =>
         startDrag(ev, { entries: multi && marked.has(e) ? [...marked] : [e] });
@@ -512,6 +814,11 @@ function list() {
     }
   }
   $("count").textContent = rows.length;
+  $("clearSearch").hidden = !$("search").value;
+  $("searchKey").hidden = !!$("search").value;
+  $("statusText").textContent = sources.length
+    ? sources.length + " 个文件 · 本地预览"
+    : "本地工作台";
   if (!rows.length)
     list.append(
       el(
@@ -519,7 +826,7 @@ function list() {
         "minor",
         sources.length
           ? "没有找到匹配的动作"
-          : "打开或拖入 GLB 文件，动作会显示在这里。",
+          : "导入后，可在这里搜索动作、管理标签和多选对比。",
       ),
     );
   $("multi").disabled = $("search").disabled = !sources.length;
@@ -529,11 +836,19 @@ function list() {
 function updateRows() {
   const map = new Map();
   for (const i of shown())
-    if (slots[i] && !map.has(slots[i].e)) map.set(slots[i].e, i);
+    if (slots[i]) {
+      const e = slots[i].e;
+      map.set(e, (map.get(e) || "") + letter(i));
+    }
   for (const { b, e, mark, grip, check } of rows) {
     b.classList.toggle("chosen", multi ? marked.has(e) : active()?.e === e);
     mark.hidden = multi || !map.has(e);
-    if (!mark.hidden) mark.textContent = letter(map.get(e));
+    if (!mark.hidden) mark.textContent = map.get(e);
+    b.classList.toggle(
+      "annotated",
+      e.s.notes?.some((n) => n.clip === e.i) || false,
+    );
+    b.setAttribute("aria-pressed", String(b.classList.contains("chosen")));
     check.hidden = !multi;
     grip.hidden = multi;
     check.checked = marked.has(e);
@@ -545,6 +860,7 @@ function updateRows() {
   $("place").disabled = !marked.size;
 }
 function endDrag() {
+  stage.classList.remove("dropping");
   drag = null;
   document.querySelectorAll(".over").forEach((c) => c.classList.remove("over"));
 }
@@ -558,6 +874,11 @@ function startDrag(ev, d) {
 }
 function put(entries, index, autoplay = false) {
   if (!entries.length) return;
+  if (comparison) {
+    exitComparison(false);
+    index = focus;
+  }
+  if (entries.length > 1 || active()?.e !== entries[0]) soloLink = null;
   if (entries.length > 1) solo = false;
   if (entries.length > size)
     size = entries.length <= 2 ? 2 : entries.length <= 4 ? 4 : 6;
@@ -573,7 +894,7 @@ function put(entries, index, autoplay = false) {
   multi = false;
   endDrag();
   refresh();
-  if (autoplay) play(true);
+  if (autoplay && !linked()) play(true);
 }
 function swap(a, b) {
   if (a !== b) [slots[a], slots[b]] = [slots[b], slots[a]];
@@ -581,13 +902,42 @@ function swap(a, b) {
   endDrag();
   refresh();
 }
+function soloView(on) {
+  if (on === solo) return;
+  if (on && linked()) {
+    soloLink = {
+      mode,
+      clock: { ...master },
+      entry: active()?.e,
+      at: active()?.time,
+    };
+    if (active()?.d)
+      active().running = master.running && active().time < active().d;
+    mode = "single";
+    master.running = false;
+  } else if (!on && soloLink) {
+    const s = soloLink;
+    soloLink = null;
+    if (active()?.e === s.entry) {
+      mode = s.mode;
+      Object.assign(master, s.clock);
+      const o = active();
+      if (o.time !== s.at)
+        master.time = positionFor(mode, o, master, o.time) * master.d;
+      master.running = o.running;
+      o.running = false;
+    }
+  }
+  solo = on;
+}
 function resize(n) {
+  if (comparison && n > 2) exitComparison(false);
   if (n === 1) {
     if (!active()) focus = slots.findIndex((x) => !!x);
     if (focus < 0) focus = 0;
-    solo = true;
+    soloView(true);
   } else {
-    solo = false;
+    soloView(false);
     size = n;
     if (focus >= n) focus = 0;
   }
@@ -596,7 +946,7 @@ function resize(n) {
 function expand(i) {
   if (!slots[i]) return;
   focus = i;
-  solo = !solo;
+  soloView(!solo);
   refresh();
 }
 function actions(cell, i) {
@@ -605,8 +955,10 @@ function actions(cell, i) {
     ["expand", solo ? "返回对比" : "单独查看", () => expand(i)],
     [
       "close",
-      "移出画面",
+      comparison ? "返回工作台" : "移出画面",
       () => {
+        if (comparison) return exitComparison();
+        soloLink = null;
         free(slots[i]);
         slots[i] = null;
         if (solo) solo = false;
@@ -627,11 +979,14 @@ function actions(cell, i) {
   cell.append(div);
 }
 function refresh() {
-  if (!current().length) pos = 0;
+  updateSpan();
   $("tiles").replaceChildren();
   $("backdrops").replaceChildren();
   refs = [];
   const n = solo ? 1 : size;
+  stage.classList.toggle("vacant", !sources.length);
+  $("welcome").hidden = !!sources.length;
+  stage.classList.toggle("comparing", !!comparison);
   stage.style.setProperty("--cols", n === 6 ? 3 : n === 1 ? 1 : 2);
   stage.style.setProperty("--rows", n > 2 ? 2 : 1);
   for (const i of shown()) {
@@ -641,14 +996,25 @@ function refresh() {
     const bg = el("div", "backdrop" + (!o ? " empty" : ""));
     $("backdrops").append(bg);
     const clock = el("span", "timing"),
+      rate = el("span", "effectiveRate"),
+      readout = el("span", "readout"),
       header = el("div", "cellTop"),
       handle = el("div", "handle");
     handle.append(el("span", "badge", letter(i)));
     if (o) {
       const name = el("div", "cut", o.name);
+      cell.setAttribute("role", "group");
+      cell.setAttribute(
+        "aria-label",
+        letter(i) + " 格 · " + o.name + " · V" + o.s.rev,
+      );
+      if (comparison)
+        handle.append(
+          el("span", "revision", (i === 0 ? "上版" : "新版") + " V" + o.s.rev),
+        );
       handle.append(name);
       handle.title = "拖动交换位置 · " + o.name;
-      handle.draggable = true;
+      handle.draggable = !comparison;
       handle.ondragstart = (ev) => startDrag(ev, { i });
       handle.ondragend = endDrag;
     }
@@ -659,8 +1025,60 @@ function refresh() {
       const bottom = el("div", "bottom"),
         src = el("span", "cut", o.s.name + " · V" + o.s.rev);
       src.title = src.textContent;
+      if (o.d && !linked()) {
+        const b = el("button", "cellPlay");
+        b.onclick = () => {
+          focus = i;
+          selection();
+          play(!o.running);
+        };
+        bottom.append(b);
+      }
+      clock.append(rate, readout);
       bottom.append(src, el("div", "flex"), clock);
       cell.append(bottom);
+      if (o.d) {
+        const legend = el("div", "trailLegend");
+        legend.hidden = true;
+        legend.append(el("span", "past"), el("span", "future"));
+        cell.append(legend);
+        const scrub = el("input", "cellBar");
+        scrub.type = "range";
+        scrub.max = 10000;
+        scrub.title =
+          letter(i) +
+          " 格进度" +
+          (linked() ? " · 同步定位所有格" : " · 只定位此格");
+        scrub.setAttribute("aria-label", scrub.title);
+        const choose = () => {
+          if (focus !== i) {
+            focus = i;
+            selection();
+          }
+        };
+        scrub.onfocus = () => {
+          if (focus !== i) {
+            choose();
+            draw();
+          }
+        };
+        scrub.onpointerdown = () => {
+          choose();
+          play(false);
+        };
+        scrub.oninput = () => {
+          choose();
+          seek(
+            positionFor(
+              mode,
+              o,
+              control(),
+              (o.d * Number(scrub.value)) / 10000,
+            ),
+          );
+        };
+        cell.append(scrub);
+      }
     } else {
       const plus = el("div", "drop");
       plus.innerHTML =
@@ -689,10 +1107,10 @@ function refresh() {
       dropFiles(ev, i);
     };
     cell.ondblclick = (ev) => {
-      if (!ev.target.closest("button")) expand(i);
+      if (!ev.target.closest("button,input")) expand(i);
     };
     cell.onpointerdown = (ev) => {
-      if (ev.target.closest("button") || ev.button !== 0) return;
+      if (ev.target.closest("button,input") || ev.button !== 0) return;
       if (focus !== i) {
         focus = i;
         selection();
@@ -718,20 +1136,50 @@ function refresh() {
     };
     cell.onwheel = (ev) => {
       ev.preventDefault();
+      if (!o) return;
       zoom = Math.max(0.2, Math.min(7, zoom * Math.exp(-ev.deltaY * 0.0017)));
+      cameraUI();
       draw();
     };
     $("tiles").append(cell);
-    refs.push({ i, cell, clock });
+    refs.push({
+      i,
+      cell,
+      rate,
+      readout,
+      button: cell.querySelector(".cellPlay"),
+      scrub: cell.querySelector(".cellBar"),
+      legend: cell.querySelector(".trailLegend"),
+    });
   }
   selection();
   measure();
-  play(playing);
+  schedule();
 }
 function cameraUI() {
   for (const k in angles) $(k).classList.toggle("active", view === k);
   $("bones").classList.toggle("active", bones);
-  $("loop").classList.toggle("active", loop);
+  $("bones").setAttribute("aria-pressed", String(bones));
+  $("gridFloor").setAttribute("aria-pressed", String(gridFloor));
+  $("trail").disabled = !active()?.d;
+  $("trail").setAttribute("aria-pressed", String(trail));
+  $("trailStep").hidden = !trail || !active()?.d;
+  $("trailStep").value = String(trailStep);
+  $("cameraInfo").textContent =
+    (view ? "" : "自定义 · ") + Math.round(zoom * 100) + "%";
+  for (const button of document.querySelectorAll(".tabs button"))
+    button.setAttribute(
+      "aria-pressed",
+      String(button.classList.contains("active")),
+    );
+  const c = control();
+  $("loop").classList.toggle("active", !!c?.loop);
+  $("loop").setAttribute("aria-pressed", String(!!c?.loop));
+  $("loop").title = c?.loop
+    ? "循环播放中，点击改为单次"
+    : "单次播放，点击开启循环";
+  $("speed").value =
+    c?.rate === 0.25 ? ".25" : c?.rate === 0.5 ? ".5" : String(c?.rate || 1);
 }
 function selection() {
   const o = active();
@@ -740,18 +1188,51 @@ function selection() {
   $("tagButton").classList.toggle("active", !!o?.e.tags.length);
   $("target").textContent = o?.name || "空位";
   $("letter").textContent = letter(focus);
-  $("note").value = o?.note || "";
-  $("note").disabled = $("copy").disabled = !o;
-  $("newVer").hidden = !o;
-  $("compare").hidden = !o?.s.prev;
+  review.sync();
+  const newer = o && sources.find((s) => s.prev === o.s);
+  $("newVer").hidden = !o || !!newer;
+  $("compare").hidden = !comparison && !o?.s.prev && !newer;
+  $("compare").querySelector("span").textContent = comparison
+    ? "返回工作台"
+    : newer
+      ? "对比新版"
+      : "对比上版";
+  $("switchVersion").hidden = !o || !!comparison || (!o.s.prev && !newer);
+  $("switchVersion").querySelector("span").textContent = newer
+    ? "切到 V" + newer.rev
+    : "切到 V" + o?.s.prev?.rev;
+  $("switchVersion").title = "切换本格版本（V）";
+  $("compare").title =
+    (comparison ? "返回工作台" : "左右对比版本") + "（Shift + V）";
   $("watchLabel").hidden = !sources.some((s) => s.handle || s.nativeWatch);
   for (const b of document.querySelectorAll("[data-grid]"))
     b.classList.toggle("active", +b.dataset.grid === (solo ? 1 : size));
-  for (const id of ["prev", "next", "play", "bar", "speed"])
-    $(id).disabled = !duration();
-  $("sync").disabled = solo;
+  for (const id of [
+    "prev",
+    "next",
+    "play",
+    "bar",
+    "speed",
+    "loop",
+    "fps",
+    "frame",
+    "markIn",
+    "markOut",
+  ])
+    $(id).disabled = !control()?.d;
+  $("sync").disabled = playable().length < 2;
+  $("sync").options[0].textContent = letter(focus) + " 格 · 独立";
+  $("sync").value = mode;
+  $("time").title = linked()
+    ? "联动总时间 · 取最长动作时长"
+    : letter(focus) + " 格时间";
+  $("frame").setAttribute(
+    "aria-label",
+    linked() ? "跳转到联动时间轴帧号" : "跳转到帧",
+  );
   $("bones").disabled = !current().some((x) => x.s.hasBones);
   cameraUI();
+  updateTimeline();
   updateRows();
 }
 for (const k in angles)
@@ -763,25 +1244,98 @@ for (const k in angles)
     cameraUI();
     draw();
   };
+$("trail").onclick = () => {
+  trail = !trail;
+  if (trail) play(false);
+  cameraUI();
+  draw();
+};
+$("trailStep").onchange = () => {
+  trailStep = Number($("trailStep").value);
+  play(false);
+  $("trailStep").blur();
+};
+$("gridFloor").onclick = () => {
+  gridFloor = !gridFloor;
+  cameraUI();
+  draw();
+};
 $("reset").onclick = () => $("angle").click();
 $("loop").onclick = () => {
-  loop = !loop;
+  control().loop = !control().loop;
   cameraUI();
+  draw();
 };
 $("bones").onclick = () => {
   bones = !bones;
   cameraUI();
   draw();
 };
-$("bar").oninput = () => seek($("bar").value / 10000);
-$("prev").onclick = () => seek(pos - 1 / 30 / span());
-$("next").onclick = () => seek(pos + 1 / 30 / span());
-$("play").onclick = () => {
-  if (!playing && pos >= 1) pos = 0;
-  play(!playing);
+const {
+  update: updateTimeline,
+  position: timelinePosition,
+  step,
+  jumpToMark,
+} = createTimeline({
+  state: () => ({
+    c: control(),
+    active: active(),
+    mode,
+    fps,
+    letter: letter(focus),
+    items: shown().map((i) => ({ letter: letter(i), duration: slots[i]?.d })),
+  }),
+  seek,
+  pause: () => play(false),
+  setFps: (value) => {
+    fps = value;
+    draw();
+  },
+  openNote: (n) => review.open(n),
+  toast,
+  el,
+});
+$("play").onclick = () => play(!control().running);
+$("all").onclick = () => {
+  const on = !running();
+  if (linked()) return play(on);
+  for (const o of playable()) toggle(o, on);
+  schedule();
+  draw();
 };
-$("sync").onchange = draw;
+$("speed").onchange = () => {
+  control().rate = Number($("speed").value);
+  draw();
+  $("speed").blur();
+};
+$("sync").onchange = () => {
+  setMode($("sync").value);
+  $("sync").blur();
+};
 $("search").oninput = list;
+$("clearSearch").onclick = () => {
+  $("search").value = "";
+  list();
+  $("search").focus();
+};
+$("search").onkeydown = (ev) => {
+  if (ev.isComposing) return;
+  if (ev.key === "Escape") {
+    if ($("search").value) $("clearSearch").click();
+    else $("search").blur();
+  }
+  if (ev.key === "Enter" && rows.length) {
+    rows[0].b.click();
+    $("search").blur();
+  }
+};
+$("railToggle").onclick = () => {
+  const hidden = document.body.classList.toggle("noRail");
+  $("railToggle").setAttribute("aria-expanded", String(!hidden));
+  $("railToggle").title = (hidden ? "展开" : "收起") + "动作库（\\）";
+};
+$("keys").onclick = () => $("help").click();
+$("welcomeOpen").onclick = () => pick();
 $("multi").onclick = () => {
   multi = !multi;
   marked.clear();
@@ -791,64 +1345,48 @@ $("place").onclick = () => put([...marked], 0, true);
 document
   .querySelectorAll("[data-grid]")
   .forEach((b) => (b.onclick = () => resize(+b.dataset.grid)));
-$("note").onfocus = () => play(false);
-$("note").oninput = () => {
-  play(false);
-  if (active()) active().note = $("note").value;
-};
-$("copy").onclick = async () => {
-  play(false);
-  const o = active();
-  if (!o) return;
-  if (!o.note.trim()) {
-    $("note").focus();
-    toast("先写一句想改的地方");
-    return;
-  }
-  const p = at(o),
-    clip = o.s.clips[o.i],
-    v = angles[view]?.[1] || "自定义";
-  const msg = [
-    "请修改这处" + (o.d ? "动作" : "模型") + "，其他部分保持原样。",
-    "文件：" + o.s.name + "，本次预览 V" + o.s.rev,
-    "选中：" +
-      letter(focus) +
-      " 格 · " +
-      o.name +
-      (clip ? "（片段 " + (o.i + 1) + "，" + clip.name + "）" : ""),
-    o.d
-      ? "时间：" +
-        fmt(p) +
-        " 秒 / " +
-        fmt(o.d) +
-        " 秒（" +
-        ((100 * p) / o.d).toFixed(1) +
-        "%）"
-      : "",
-    "视角：" +
-      v +
-      "，水平 " +
-      Math.round((yaw * 180) / Math.PI) +
-      "°，俯视 " +
-      Math.round((pitch * 180) / Math.PI) +
-      "°",
-    "修改意见：" + o.note.trim(),
-    "请保留原文件，另存新版 GLB，保留动作名。",
-  ]
-    .filter(Boolean)
-    .join("\n");
-  try {
-    await navigator.clipboard.writeText(msg);
-    toast(
-      "已复制 " + letter(focus) + " 格「" + o.name + "」的反馈，粘贴给 AI 即可",
-    );
-  } catch {
-    $("text").value = msg;
-    $("manual").showModal();
-    $("text").select();
-  }
-};
-$("close").onclick = () => $("manual").close();
+const review = createReview({
+  active,
+  sources: () => sources,
+  slots: allSlots,
+  reviewTime: (o, n) => {
+    const c = control();
+    if (!o.d) return 0;
+    return n ? notePosition(mode, o, c, n) * c.d : c.time;
+  },
+  snapshot: (o) => ({
+    id: crypto.randomUUID(),
+    asset: o.s.asset,
+    clip: o.i,
+    name: o.name,
+    file: o.s.name,
+    rev: o.s.rev,
+    slot: letter(focus),
+    time: o.time,
+    duration: o.d,
+    fps,
+    group:
+      linked() && o.d ? { mode, time: master.time, duration: master.d } : null,
+    view,
+    angle: angles[view]?.[1] || "自定义",
+    yaw,
+    pitch,
+    zoom,
+    bones,
+    gridFloor,
+    trail,
+    trailStep,
+  }),
+  pause: () => play(false),
+  jump: restoreNote,
+  changed: () => {
+    updateRows();
+    updateTimeline();
+  },
+  toast,
+  el,
+  icon,
+});
 $("help").onclick = () => {
   play(false);
   $("helpDlg").showModal();
@@ -863,7 +1401,74 @@ document.addEventListener("keydown", (e) => {
     e.altKey
   )
     return;
-  if (e.key === "Escape" && solo) return resize(size);
+  if (e.isComposing) return;
+  if (e.key === "Escape") {
+    if (solo) return resize(size);
+    if (comparison) return exitComparison();
+    if (multi) return $("multi").click();
+  }
+  if (e.key === "?") return $("help").click();
+  if (e.code === "BracketLeft" || e.code === "BracketRight") {
+    e.preventDefault();
+    return review.navigate(e.code === "BracketLeft" ? -1 : 1);
+  }
+  if (e.shiftKey && ["KeyI", "KeyO"].includes(e.code)) {
+    e.preventDefault();
+    return jumpToMark(e.code === "KeyI" ? "start" : "end");
+  }
+  if (e.code === "Slash" && sources.length) {
+    e.preventDefault();
+    if (document.body.classList.contains("noRail")) $("railToggle").click();
+    $("search").focus();
+    $("search").select();
+    return;
+  }
+  if (e.code === "KeyL" && !$("sync").disabled) {
+    e.preventDefault();
+    if (!e.repeat)
+      setMode({ single: "time", time: "progress", progress: "single" }[mode]);
+    return;
+  }
+  if (e.code === "KeyV") {
+    const button = $(e.shiftKey ? "compare" : "switchVersion");
+    if (!button.hidden && !e.repeat && !busy) button.click();
+    return;
+  }
+  const shortcut = {
+    KeyI: "markIn",
+    KeyO: "markOut",
+    KeyX: "clearRange",
+    KeyG: "trail",
+    KeyZ: "detail",
+    Backslash: "railToggle",
+  }[e.code];
+  if (shortcut || e.code === "KeyN") {
+    e.preventDefault();
+    if (!e.repeat) shortcut ? $(shortcut).click() : review.start();
+    return;
+  }
+  const number = Number(e.key) - 1;
+  if (shown().includes(number)) {
+    e.preventDefault();
+    focus = number;
+    selection();
+    draw();
+    return;
+  }
+  if (e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
+    e.preventDefault();
+    return step(e.code === "ArrowLeft" ? -10 : 10);
+  }
+  if (e.code === "Space" && e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) $("all").click();
+    return;
+  }
+  if (e.code === "Home" || e.code === "End") {
+    e.preventDefault();
+    seek(e.code === "Home" ? 0 : 1);
+    return;
+  }
   const k = { Space: "play", ArrowRight: "next", ArrowLeft: "prev" }[e.code];
   if (k) {
     e.preventDefault();
@@ -871,13 +1476,15 @@ document.addEventListener("keydown", (e) => {
   }
 });
 document.onvisibilitychange = () => {
-  play(playing);
+  schedule();
   draw();
   if (!document.hidden && !thumbTick && thumbQueue.length)
     thumbTick = requestAnimationFrame(pump);
 };
 function removeSource(s) {
   if (busy) return;
+  if (comparison) exitComparison(false);
+  soloLink = null;
   for (let i = 0; i < 6; i++)
     if (slots[i]?.s === s) {
       free(slots[i]);
@@ -897,10 +1504,34 @@ function removeSource(s) {
   refresh();
 }
 function match(s, o) {
-  return (
-    s.entries.find((e) => e.name === o.name) ||
-    (s.entries.length === 1 && o.s.entries.length === 1 ? s.entries[0] : null)
-  );
+  // Preserve ordinal identity for duplicate names, never substitute the first
+  // match for every preview of a duplicated animation.
+  const matches = s.entries.filter((e) => e.name === o.name);
+  const original = o.s.entries.filter((e) => e.name === o.name);
+  if (matches.length !== original.length) return null;
+  return matches[original.indexOf(o.e)];
+}
+function allSlots() {
+  return [...new Set([...slots, ...(comparison?.slots || [])].filter(Boolean))];
+}
+function updateError(s, old) {
+  if (!sources.includes(old) || sources.some((item) => item.prev === old))
+    return "请选中新版后再更新";
+  const missing = allSlots().find((o) => o?.s === old && !match(s, o));
+  if (!missing) return "";
+  return s.entries.some((e) => e.name === missing.name)
+    ? "新版中「" + missing.name + "」的同名动作数量已变，已保留原版"
+    : "新版缺少动作「" + missing.name + "」，已保留原版";
+}
+function replaceClip(o, e) {
+  const next = make(e);
+  const temp = { d: o.d, time: o.time, start: o.start, end: o.end };
+  resizeClock(temp, next.d, true);
+  Object.assign(next, temp);
+  next.running = o.running && !!next.d;
+  next.rate = o.rate;
+  next.loop = o.loop;
+  return next;
 }
 function version(n, old) {
   const older = old.prev;
@@ -909,65 +1540,194 @@ function version(n, old) {
   old.prev = null;
   n.prev = old;
   n.rev = old.rev + 1;
-  for (let i = 0; i < 6; i++) {
-    const o = slots[i];
-    if (o?.s === old) {
-      const e = match(n, o);
-      if (e || focus === i) {
-        free(o);
-        slots[i] = make(e || n.entries[0]);
-      }
-    } else if (older && o?.s === older) {
-      const e = match(old, o);
-      free(o);
-      slots[i] = e ? make(e) : null;
+  const replacements = new Map();
+  for (const o of allSlots()) {
+    const s = o.s === old ? n : older && o.s === older ? old : null;
+    if (!s) continue;
+    const e = match(s, o);
+    replacements.set(o, e ? replaceClip(o, e) : null);
+    free(o);
+  }
+  for (const group of [slots, comparison?.slots]) {
+    if (!group) continue;
+    for (let i = 0; i < group.length; i++) {
+      if (replacements.has(group[i])) group[i] = replacements.get(group[i]);
     }
   }
+  soloLink = null;
   if (older) {
     sources = sources.filter((s) => s !== older);
     cleanup(older);
   }
 }
-$("compare").onclick = () => {
+function otherVersion(o) {
+  const source = o?.s;
+  const other = source?.prev || sources.find((s) => s.prev === source);
+  return other && match(other, o);
+}
+function enterComparison() {
+  if (comparison) return;
   const o = active(),
-    e = match(o.s.prev, o);
-  if (!e) return toast("上版没有同名动作");
-  if (solo || size === 1) {
-    solo = false;
-    size = Math.max(2, size);
+    e = otherVersion(o);
+  if (!e) return toast("另一版没有对应的同名动作");
+  const other = replaceClip(o, e);
+  const pair = o.s.prev ? [other, o] : [o, other];
+  // Retain the original six slots, including hidden ones. The selected
+  // instance is shared with the pair so its edits survive the return trip.
+  comparison = {
+    slots,
+    focus,
+    size,
+    solo,
+    mode,
+    soloLink,
+    clock: { ...master },
+    position: fraction(o),
+  };
+  for (const item of allSlots()) item.running = false;
+  other.running = false;
+  slots = [...pair, null, null, null, null];
+  solo = false;
+  soloLink = null;
+  size = 2;
+  focus = 1;
+  mode = o.d && other.d ? "progress" : "single";
+  const d = Math.max(o.d, other.d);
+  const reference = comparison.mode === "single" ? o : comparison.clock;
+  Object.assign(master, clockState(), {
+    d,
+    time: fraction(o) * d,
+    loop: reference.loop,
+    rate: reference.rate,
+  });
+  refresh();
+}
+function exitComparison(repaint = true) {
+  if (!comparison) return;
+  const prior = comparison;
+  comparison = null;
+  for (const o of slots) if (o && !prior.slots.includes(o)) free(o);
+  ({ slots, focus, size, solo, mode, soloLink } = prior);
+  Object.assign(master, prior.clock, { running: false });
+  if (
+    linked() &&
+    active() &&
+    Math.abs(fraction(active()) - prior.position) > 1e-6
+  ) {
+    resizeClock(
+      master,
+      Math.max(0, ...current().map((o) => o.d)),
+      mode === "progress",
+    );
+    master.time = positionFor(mode, active(), master, active().time) * master.d;
   }
-  const right = focus % 2 === 0 ? focus + 1 : focus,
-    left = right - 1;
-  const other = slots[focus === left ? right : left];
-  if (other?.e !== e) free(other);
-  slots[left] = other?.e === e ? other : make(e);
-  slots[right] = o;
-  focus = right;
+  for (const o of current()) o.running = false;
+  if (repaint) refresh();
+}
+$("compare").onclick = () =>
+  comparison ? exitComparison() : enterComparison();
+$("switchVersion").onclick = () => {
+  const o = active(),
+    e = otherVersion(o);
+  if (!e) return toast("另一版没有对应的同名动作");
+  slots[focus] = replaceClip(o, e);
+  free(o);
   refresh();
 };
+function restoreNote(n) {
+  const saved = sources.some((source) => source.notes.includes(n));
+  const matchNote = (o) => o?.s.asset === n.asset && o.i === n.clip;
+  if (comparison && !slots.some(matchNote)) exitComparison();
+  if (solo && !matchNote(active())) {
+    soloView(false);
+    refresh();
+  }
+  if (!matchNote(active())) {
+    const i = shown().find((k) => matchNote(slots[k]));
+    if (i != null) focus = i;
+    else {
+      const s = sources.find((s) => s.asset === n.asset);
+      put([s.entries[n.clip]], focus);
+    }
+  }
+  const o = active();
+  // Identical bytes can be imported twice with different display names.
+  // Bind the saved record to the copy in the destination slot's library.
+  if (saved) n = o.s.notes.find((item) => item.id === n.id) || n;
+  if (o.draft !== n) review.archive(o);
+  o.draft = n;
+  fps = n.fps;
+  view = n.view;
+  yaw = n.yaw;
+  pitch = n.pitch;
+  zoom = n.zoom;
+  bones = n.bones;
+  gridFloor = n.gridFloor !== false;
+  trail = !!n.trail;
+  trailStep = [1, 3, 5, 10].includes(n.trailStep) ? n.trailStep : 3;
+  selection();
+  if (o.d) seek(notePosition(mode, o, control(), n));
+  else draw();
+}
+function loading(name = "") {
+  busy = !!name;
+  stage.setAttribute("aria-busy", String(busy));
+  $("open").disabled = $("newVer").disabled = $("welcomeOpen").disabled = busy;
+  $("loading").hidden = !busy;
+  $("loading").querySelector("span").textContent = busy
+    ? "正在读取 " + name
+    : "";
+}
 async function ingest(files, index, update = null, auto = false) {
-  if (busy || !files.length) return;
-  busy = true;
+  if (busy) return toast("正在读取文件，完成后可继续导入");
+  if (!files.length) return;
+  loading(files[0].f.name);
   let changed = false;
   const batch = [],
     failed = [];
   try {
     for (const { f, h } of files.slice(0, 6)) {
       try {
-        if (!f.name.toLowerCase().endsWith(".glb")) throw Error("type");
+        loading(f.name);
+        if (!f.name.toLowerCase().endsWith(".glb"))
+          throw new ImportError("请选择 .glb 文件");
         const bytes = await f.arrayBuffer();
+        checkContainer(bytes);
+        const asset = assetId(bytes);
+        if (update && asset === update.asset) {
+          if (auto || (h && h === update.handle)) update.stamp = signature(f);
+          if (!auto)
+            toast("文件内容与 V" + update.rev + " 相同，已保留当前画面");
+          return false;
+        }
         const s = source(await loader.parseAsync(bytes, ""), f.name);
-        await restore(s, assetId(bytes));
+        await restore(s, asset);
         s.handle = h;
         s.stamp = signature(f);
         if (update) {
+          if (auto && !watchReady()) {
+            cleanup(s);
+            return false;
+          }
+          const error = updateError(s, update);
+          if (error) {
+            cleanup(s);
+            if (auto) update.stamp = s.stamp;
+            toast(error);
+            return false;
+          }
           version(s, update);
           changed = true;
         } else batch.push(s.entries[0]);
         sources.unshift(s);
       } catch (e) {
         console.warn(e);
-        failed.push(f.name);
+        if (auto) update.stamp = signature(f);
+        failed.push({
+          name: f.name,
+          reason:
+            e instanceof ImportError ? e.message : "请选择内嵌资源的普通 GLB",
+        });
       }
     }
     if (batch.length || changed) {
@@ -977,16 +1737,29 @@ async function ingest(files, index, update = null, auto = false) {
       list();
       $("list").scrollTop = 0;
       if (batch.length) {
-        if (!slots.some(Boolean)) {
-          pos = 0;
-          if (!Number.isInteger(index) && !solo && batch.length === 1)
-            batch.push(...batch[0].s.entries.slice(1, size));
-        }
-        put(batch, index ?? focus);
+        const fillLayout =
+          !slots.some(Boolean) &&
+          !Number.isInteger(index) &&
+          !solo &&
+          batch.length === 1;
+        put(
+          fillLayout ? batch[0].s.entries.slice(0, size) : batch,
+          index ?? focus,
+        );
       } else refresh();
     }
     if (failed.length)
-      toast("未能打开 " + failed.join("、") + "。请选择内嵌资源的普通 GLB。");
+      toast(
+        "未能打开 " +
+          failed.map((f) => f.name).join("、") +
+          "。" +
+          failed[0].reason +
+          (update
+            ? "，已保留原版"
+            : batch.length
+              ? "。已导入 " + batch.length + " 个有效文件"
+              : ""),
+      );
     else if (files.length > 6) toast("一次最多导入 6 个文件，已导入前 6 个");
     else if (changed)
       toast(
@@ -996,7 +1769,7 @@ async function ingest(files, index, update = null, auto = false) {
       );
     return changed;
   } finally {
-    busy = false;
+    loading();
   }
 }
 let oldForOpen = null;
@@ -1048,7 +1821,16 @@ async function dropFiles(ev, i) {
     inputs.length === 1 && o && o.s.name === files[0].name ? o.s : null;
   await ingest(inputs, i, old);
 }
-document.ondragover = (e) => e.preventDefault();
+document.ondragover = (e) => {
+  e.preventDefault();
+  if (!drag && e.dataTransfer.types.includes("Files")) {
+    e.dataTransfer.dropEffect = "copy";
+    stage.classList.add("dropping");
+  }
+};
+document.ondragleave = (e) => {
+  if (!e.relatedTarget) stage.classList.remove("dropping");
+};
 document.ondrop = (e) => {
   e.preventDefault();
   endDrag();
@@ -1056,15 +1838,7 @@ document.ondrop = (e) => {
 };
 let polling = false;
 setInterval(async () => {
-  if (
-    document.querySelector("dialog[open]") ||
-    !$("watch").checked ||
-    busy ||
-    polling ||
-    document.hidden ||
-    document.activeElement === $("note")
-  )
-    return;
+  if (!watchReady() || busy || polling || document.hidden) return;
   polling = true;
   try {
     for (const s of [...sources])
@@ -1081,8 +1855,7 @@ setInterval(async () => {
             continue;
           }
           if (busy || !s.handle) continue;
-          if (!(await ingest([{ f, h: s.handle }], null, s, true)))
-            s.handle = null;
+          await ingest([{ f, h: s.handle }], null, s, true);
         } catch {
           s.handle = null;
           toast("文件访问中断，请用「载入新版」更新");
@@ -1094,6 +1867,14 @@ setInterval(async () => {
 }, 1350);
 async function restore(s, id) {
   s.asset = id;
+  try {
+    s.notes = (await notesFor(id)).filter(
+      (n) => s.entries[n.clip]?.name === n.name,
+    );
+  } catch {
+    s.notes = [];
+    toast("无法读取本地意见，原记录未改动");
+  }
   let data = {};
   try {
     data = await tagsFor(id);
@@ -1101,7 +1882,12 @@ async function restore(s, id) {
     console.error(err);
     toast("无法读取本地标签");
   }
-  for (const e of s.entries) e.tags = data[e.i] || [];
+  for (const e of s.entries) {
+    const labels = data?.[e.i];
+    e.tags = Array.isArray(labels)
+      ? labels.filter((label) => typeof label === "string")
+      : [];
+  }
 }
 let tagEntry;
 $("tagButton").onclick = () => {
@@ -1142,21 +1928,45 @@ $("tagForm").onsubmit = async (ev) => {
     $("tagError").textContent = "保存失败，请检查本机数据目录是否可用";
   }
 };
+function watchReady() {
+  return (
+    $("watch").checked &&
+    document.activeElement !== $("note") &&
+    !review.saving &&
+    !document.querySelector("dialog[open]")
+  );
+}
 function start() {
   list();
   refresh();
   serveDesktop({
-    canReceive: () => !busy && !document.querySelector("dialog[open]"),
-    watchEnabled: () =>
-      sources.some((s) => s.nativeWatch) &&
-      $("watch").checked &&
-      document.activeElement !== $("note"),
+    canReceive: () =>
+      !busy && !review.saving && !document.querySelector("dialog[open]"),
+    watchEnabled: () => sources.some((s) => s.nativeWatch) && watchReady(),
     handle: desktopImport,
     report: toast,
     status: () => ({
       ok: true,
-      playing,
+      playing: running(),
+      focus: letter(focus),
+      comparing: !!comparison,
+      dialogOpen: !!document.querySelector("dialog[open]"),
+      fps,
+      watching: sources.some((s) => s.nativeWatch) && $("watch").checked,
+      transport: control()?.d
+        ? {
+            time: +fmt(control().time),
+            duration: control().d,
+            speed: control().rate,
+            loop: control().loop,
+            start: control().start,
+            end: control().end,
+          }
+        : null,
+      mode,
       layout: solo ? 1 : size,
+      drafts: allSlots().filter((o) => o.draft && !o.s.notes.includes(o.draft))
+        .length,
       slots: shown().flatMap((i) => {
         const o = slots[i];
         return o
@@ -1167,8 +1977,10 @@ function start() {
                 version: o.s.rev,
                 index: o.i + 1,
                 name: o.name,
+                playing: linked() ? master.running && o.time < o.d : o.running,
                 time: +fmt(at(o)),
                 duration: o.d,
+                savedNotes: o.s.notes.filter((n) => n.clip === o.i).length,
                 tags: o.e.tags,
               },
             ]
@@ -1186,15 +1998,17 @@ async function desktopImport(job, read) {
   if (!show && !prior) throw Error("先选中需要更新的本地模型");
   if (!show && job.op !== "watch" && sources.some((s) => s.prev === prior))
     throw Error("请选中新版后再更新");
-  busy = true;
+  loading(job.name);
   let pending;
-  const wasPlaying = playing;
-  play(false);
+
   try {
     const bytes = await read();
     const asset = assetId(bytes);
-    if (job.op === "watch" && asset === prior.asset) {
-      play(wasPlaying);
+    if (job.op === "watch" && !watchReady()) return { deferred: true };
+    if (!show && asset === prior.asset) {
+      if (job.op === "compare" && prior.prev && !comparison) enterComparison();
+      if (job.op !== "watch")
+        toast("文件内容与 V" + prior.rev + " 相同，已保留当前版本");
       return;
     }
     let s = show
@@ -1231,16 +2045,20 @@ async function desktopImport(job, read) {
       if (job.watch) $("watch").checked = true;
       sources = [s, ...sources.filter((o) => o !== s)];
       pending = null;
+      if (comparison) exitComparison(false);
+      soloLink = null;
       slots.forEach(free);
       slots.fill(null);
       solo = chosen.length === 1;
       size = chosen.length <= 2 ? 2 : chosen.length <= 4 ? 4 : 6;
-      pos = 0;
+      mode = "single";
+      Object.assign(master, clockState());
       zoom = 1;
       $("search").value = "";
       list();
       $("list").scrollTop = 0;
-      put(chosen, 0, !job.paused);
+      put(chosen, 0);
+      if (!job.paused) $("all").click();
       toast(
         "已导入 " +
           chosen.length +
@@ -1248,18 +2066,9 @@ async function desktopImport(job, read) {
           (job.watch ? " · 自动更新已开启" : ""),
       );
     } else {
-      const selected = slots.filter((o) => o?.s === prior);
-      if (!selected.length || selected.some((o) => !match(s, o)))
-        throw Error("新版缺少正在预览的动作，已保留原版");
-      for (const o of selected) {
-        const e = match(s, o);
-        const tags = [...new Set([...e.tags, ...o.e.tags])];
-        if (tags.length > 24) throw Error("合并后标签超出 24 个");
-        if (tags.length !== e.tags.length) {
-          await saveTags(asset, e.i, tags);
-          e.tags = tags;
-        }
-      }
+      if (job.op === "watch" && !watchReady()) return { deferred: true };
+      const error = updateError(s, prior);
+      if (error) throw Error(error);
       s.nativeWatch = job.op === "watch";
       version(s, prior);
       sources.unshift(s);
@@ -1267,16 +2076,12 @@ async function desktopImport(job, read) {
       marked.clear();
       multi = false;
       list();
-      if (job.op === "compare") $("compare").click();
+      if (job.op === "compare" && !comparison) enterComparison();
       else refresh();
-      play(wasPlaying);
       toast("已更新 " + s.name + " · V" + s.rev);
     }
-  } catch (err) {
-    play(wasPlaying);
-    throw err;
   } finally {
     if (pending) cleanup(pending);
-    busy = false;
+    loading();
   }
 }

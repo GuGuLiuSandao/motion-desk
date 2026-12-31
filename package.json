@@ -10,6 +10,10 @@
     "bundle": "npm run cli && tauri build --bundles app",
     "tauri": "tauri",
     "test": "node tests/review.mjs",
+    "test:preview": "npm run build && node tests/review.mjs --dist",
+    "build:desktop": "npm run build && cargo build --release --locked -p motion-bridge -p motion-desk --features motion-desk/custom-protocol",
+    "test:desktop": "npm run build:desktop && node tests/desktop.mjs",
+    "test:capture": "node tests/capture.mjs",
     "format": "prettier --write src index.html tests",
     "bundle:windows": "npm run cli && tauri build --bundles nsis",
     "cli": "cargo build --release -p motion-bridge"

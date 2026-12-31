@@ -12,18 +12,24 @@ export function serveDesktop({
   if (!isTauri()) return;
   let pending = false;
   async function poll() {
-    if (pending || !canReceive()) return;
+    if (pending) return;
     pending = true;
     try {
-      const job = await invoke("next_job", { watch: watchEnabled() });
+      const ready = canReceive();
+      const job = await invoke("next_job", {
+        watch: ready && watchEnabled(),
+        ready,
+      });
       if (!job) return;
       let result;
       try {
-        if (job.op !== "status")
-          await handle(job, () => invoke("job_bytes", { id: job.id }));
-        result = status();
+        const outcome =
+          job.op !== "status"
+            ? await handle(job, () => invoke("job_bytes", { id: job.id }))
+            : null;
+        result = { ...status(), ...outcome };
       } catch (e) {
-        result = { error: String(e) };
+        result = { error: e instanceof Error ? e.message : String(e) };
         report(result.error);
       }
       await invoke("job_done", { id: job.id, result });

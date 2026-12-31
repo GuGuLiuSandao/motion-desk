@@ -15,9 +15,45 @@ impl Library {
                 clip INTEGER NOT NULL CHECK (clip >= 0),
                 label TEXT NOT NULL,
                 PRIMARY KEY(asset,clip,label)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS review_notes (
+                asset TEXT NOT NULL,
+                id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY(asset,id)
              ) WITHOUT ROWID;",
         )?;
         Ok(Self(db))
+    }
+
+    pub fn notes(&self, asset: &str) -> rusqlite::Result<Vec<String>> {
+        self.0
+            .prepare("SELECT payload FROM review_notes WHERE asset=?1 ORDER BY id")?
+            .query_map([asset], |row| row.get(0))?
+            .collect()
+    }
+
+    // Only write the edited note. An update to a stale preview must never
+    // replace the other notes attached to this file.
+    pub fn write_note(
+        &self,
+        asset: &str,
+        id: &str,
+        payload: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        if let Some(text) = payload {
+            self.0.execute(
+                "INSERT INTO review_notes(asset,id,payload) VALUES (?1,?2,?3)
+                 ON CONFLICT(asset,id) DO UPDATE SET payload=excluded.payload",
+                params![asset, id, text],
+            )?;
+        } else {
+            self.0.execute(
+                "DELETE FROM review_notes WHERE asset=?1 AND id=?2",
+                params![asset, id],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn tags(&self, asset: &str) -> rusqlite::Result<Tags> {
@@ -69,6 +105,31 @@ mod tests {
         assert!(!lib.tags("x").unwrap().contains_key(&0));
         assert_eq!(lib.tags("x").unwrap()[&1], ["试用"]);
         assert_eq!(lib.tags("y").unwrap()[&0], ["试用"]);
+    }
+
+    #[test]
+    fn notes_survive_reopen_and_are_isolated_from_tags_and_revisions() {
+        let dir = std::env::temp_dir().join(format!("motion-notes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("library.sqlite3");
+        {
+            let mut lib = Library::open(&path).unwrap();
+            lib.replace("v1", 0, &["移动".into()]).unwrap();
+            lib.write_note("v1", "a", Some("0.2s")).unwrap();
+            lib.write_note("v1", "b", Some("0.7s")).unwrap();
+            lib.write_note("v2", "a", Some("新版")).unwrap();
+            lib.write_note("v1", "a", Some("起跳")).unwrap();
+        }
+        {
+            let lib = Library::open(&path).unwrap();
+            assert_eq!(lib.notes("v1").unwrap(), ["起跳", "0.7s"]);
+            lib.write_note("v1", "a", None).unwrap();
+            assert_eq!(lib.notes("v1").unwrap(), ["0.7s"]);
+            assert_eq!(lib.notes("v2").unwrap(), ["新版"]);
+            assert_eq!(lib.tags("v1").unwrap()[&0], ["移动"]);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
