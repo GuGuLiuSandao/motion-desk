@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod bridge;
+mod export;
 #[cfg(all(test, windows, feature = "custom-protocol"))]
 mod native_test;
 use motion_library::{Library, Tags};
@@ -81,6 +82,7 @@ fn application() -> tauri::Builder<tauri::Wry> {
         .invoke_handler(tauri::generate_handler![
             load_notes,
             write_note,
+            export::save_export,
             load_tags,
             save_tags,
             bridge::next_job,

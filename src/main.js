@@ -1,3 +1,4 @@
+import { setupExport } from "./export.js";
 import {
   arrange,
   createLayout,
@@ -27,6 +28,7 @@ import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { assetId, tagsFor, saveTags } from "./tags.js";
 const $ = (id) => document.getElementById(id),
   icons = {
+    export: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     play: "M6 4l14 8-14 8z",
     pause: "M8 5v14M16 5v14",
     folder: "M3 18V5h6l3 3h9v10a1 1 0 0 1-1 1H4z",
@@ -194,6 +196,7 @@ let sources = [],
   raf = 0,
   then = 0,
   busy = false,
+  exporting = false,
   seq = 0,
   refs = [],
   thumbQueue = [],
@@ -511,10 +514,21 @@ function extendBounds(o) {
     subjectBounds.expandByObject(o.group);
   }
 }
-function renderOne(o, u, x, y, w, h, small = false) {
+function renderOne(
+  o,
+  u,
+  x,
+  y,
+  w,
+  h,
+  small = false,
+  output = renderer,
+  referenceHeight = h,
+) {
+  const trails = !small && output === renderer;
   const { yaw, pitch, zoom, bones, gridFloor } = o.camera;
   subjectBounds.makeEmpty();
-  if (!small)
+  if (trails)
     for (const t of trailPoses(o)) {
       if (t === null) continue;
       sample(o, t);
@@ -522,7 +536,9 @@ function renderOne(o, u, x, y, w, h, small = false) {
     }
   sample(o, u * o.d);
   const aspect = w / h,
-    height = Math.max(o.s.height * 2.9, 2.45) * (!small && h < 210 ? 1.07 : 1),
+    height =
+      Math.max(o.s.height * 2.9, 2.45) *
+      (!small && referenceHeight < 210 ? 1.07 : 1),
     width = 2.7;
   let center = o.s.height;
   let tx = 0,
@@ -538,7 +554,7 @@ function renderOne(o, u, x, y, w, h, small = false) {
     );
     // Compact rows share the top of the image with the clip title. Leave
     // room for hands beyond the last joint, without hiding planted feet.
-    if (!small && h < 210 && o.joints.length)
+    if (!small && referenceHeight < 210 && o.joints.length)
       center = Math.max(
         center,
         Math.min(b.max.y - height * 0.21, b.min.y + height * 0.29),
@@ -568,8 +584,8 @@ function renderOne(o, u, x, y, w, h, small = false) {
     tz + 9 * Math.cos(a) * Math.cos(p),
   );
   camera.lookAt(tx, center, tz);
-  renderer.setViewport(x, y, w, h);
-  renderer.setScissor(x, y, w, h);
+  output.setViewport(x, y, w, h);
+  output.setScissor(x, y, w, h);
   floor.visible = gridFloor && !small;
   shadow.visible = !small;
   if (bones && !small && o.s.hasBones && !o.sk) {
@@ -579,12 +595,15 @@ function renderOne(o, u, x, y, w, h, small = false) {
     o.sk.material.vertexColors = false;
     o.sk.material.color.set(0x7ab820);
   }
-  if (!small) renderTrail(o);
+  if (trails) renderTrail(o);
   scene.add(o.group);
   if (!small && bones && o.sk) scene.add(o.sk);
-  renderer.render(scene, camera);
-  scene.remove(o.group);
-  if (o.sk) scene.remove(o.sk);
+  try {
+    output.render(scene, camera);
+  } finally {
+    scene.remove(o.group);
+    if (o.sk) scene.remove(o.sk);
+  }
 }
 function draw() {
   if (document.hidden) return;
@@ -733,7 +752,7 @@ function tick(now) {
   raf = running() ? requestAnimationFrame(tick) : 0;
 }
 function schedule() {
-  if (!running() || document.hidden) {
+  if (!running() || document.hidden || exporting) {
     cancelAnimationFrame(raf);
     raf = 0;
   } else if (!raf) {
@@ -1352,6 +1371,7 @@ function selection() {
   $("clearSelection").querySelector("span").textContent =
     "已选 " + selected.size + " 格";
 
+  $("export").disabled = busy || !current().some((item) => item.d);
   $("tagButton").disabled = !o;
   $("tagButton").classList.toggle("active", !!o?.e.tags.length);
   $("target").textContent = o?.name || "空位";
@@ -1838,6 +1858,7 @@ function restoreNote(n) {
 }
 function loading(name = "") {
   busy = !!name;
+  $("export").disabled = busy || !current().some((item) => item.d);
   stage.setAttribute("aria-busy", String(busy));
   $("open").disabled = $("newVer").disabled = $("welcomeOpen").disabled = busy;
   $("loading").hidden = !busy;
@@ -1852,6 +1873,7 @@ async function ingest(
   auto = false,
   side = "center",
 ) {
+  if (exporting) return;
   if (busy) return toast("正在读取文件，完成后可继续导入");
   if (!files.length) return;
   loading(files[0].f.name);
@@ -2112,6 +2134,37 @@ function watchReady() {
     !document.querySelector("dialog[open]")
   );
 }
+setupExport({
+  renderOne,
+  toast,
+  pause() {
+    exporting = true;
+    schedule();
+  },
+  resume() {
+    exporting = false;
+    draw();
+    schedule();
+  },
+  snapshot() {
+    return {
+      focus,
+      label: letter(focus),
+      tree: solo ? focus : tree,
+      width: stage.clientWidth,
+      height: stage.clientHeight,
+      gap: parseFloat(getComputedStyle(stage).getPropertyValue("--gap")),
+      panes: refs.map(({ i, rect }) => ({
+        id: i,
+        item: slots[i],
+        rect,
+        chosen: chosen(i),
+        clock: inLink(i) ? master : slots[i],
+        mode: inLink(i) ? mode : "single",
+      })),
+    };
+  },
+});
 function start() {
   list();
   refresh();

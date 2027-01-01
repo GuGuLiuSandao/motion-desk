@@ -1,3 +1,4 @@
+import { checkExport } from "./export.mjs";
 import { checkPanes } from "./panes.mjs";
 import { checkSizes } from "./viewport.mjs";
 import { chromium } from "playwright-core";
@@ -134,6 +135,7 @@ try {
   );
   assert.deepEqual(errors, []);
   await page.close();
+  await checkExport(browser, server.resolvedUrls.local[0]);
   await checkPanes(browser, server.resolvedUrls.local[0]);
   await checkPrecision(browser, server.resolvedUrls.local[0]);
   await checkVariants(browser, server.resolvedUrls.local[0]);

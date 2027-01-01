@@ -38,6 +38,14 @@
       ><button id="newVer" hidden data-i="refresh">载入新版</button
       ><button id="compare" hidden data-i="split"><span>对比上版</span></button
       ><button id="help" data-i="help" title="操作指南"></button
+      ><button
+        id="export"
+        title="导出 MP4 或 GIF"
+        aria-label="导出 MP4 或 GIF"
+        disabled
+        data-i="export"
+      >
+        <span>导出</span></button
       ><button id="open" data-i="folder">打开 GLB</button
       ><input type="file" multiple accept=".glb" id="file" hidden />
     </header>
@@ -366,6 +374,44 @@
         </button>
       </footer>
     </main>
+    <dialog id="exportDlg" aria-labelledby="exportTitle">
+      <h2 id="exportTitle">导出动作</h2>
+      <form id="exportForm">
+        <fieldset id="exportSettings">
+          <div class="formats">
+            <label
+              ><input type="radio" name="format" value="mp4" checked /><b>MP4</b
+              ><span>高清 · H.264</span></label
+            >
+            <label
+              ><input type="radio" name="format" value="gif" /><b>GIF</b
+              ><span>循环动图</span></label
+            >
+          </div>
+          <label>导出画面<select id="exportScope"></select></label>
+          <label
+            >时间范围<select id="exportRange">
+              <option value="marks">按入点和出点</option>
+              <option value="full">完整动作</option>
+            </select></label
+          >
+          <label>长边尺寸<select id="exportSize"></select></label>
+          <label>输出帧率<select id="exportFps"></select></label>
+        </fieldset>
+        <div id="exportSummary"></div>
+        <p id="exportHelp">
+          沿用视角、骨骼、网格和播放速度。短动作结束后保持尾帧。只导出画面，不含声音、残影和界面。
+        </p>
+        <progress id="exportProgress" hidden></progress>
+        <div role="status" id="exportStatus"></div>
+        <div class="row">
+          <button type="button" id="cancelExport">取消</button
+          ><button class="accent" id="startExport" type="submit">
+            开始导出
+          </button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="helpDlg">
       <h2>怎样对比动作</h2>
       <p>

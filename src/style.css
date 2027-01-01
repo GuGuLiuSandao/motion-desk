@@ -2450,3 +2450,100 @@ kbd {
     display: none;
   }
 }
+
+#export {
+  border: 1px solid var(--edge);
+  padding: 6px 10px;
+}
+#exportDlg {
+  width: min(410px, 94vw);
+}
+#exportSettings {
+  border: 0;
+  min-width: 0;
+  margin: 18px 0 14px;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+#exportSettings > label {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  align-items: center;
+  color: #c6cedb;
+}
+#exportSettings select {
+  width: 100%;
+  max-width: none;
+  color: var(--ink);
+  background-color: #15181e;
+  min-height: 34px;
+  font-size: 13px;
+}
+.formats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.formats label {
+  border: 1px solid #404652;
+  border-radius: 9px;
+  padding: 11px 12px;
+  background: #191c22;
+  cursor: pointer;
+  position: relative;
+  display: grid;
+  gap: 3px;
+}
+.formats label:has(:checked) {
+  border-color: var(--lime);
+  color: var(--lime);
+  background: #2a3228;
+}
+.formats input {
+  position: absolute;
+  right: 10px;
+  top: 11px;
+  accent-color: var(--lime);
+}
+.formats span,
+#exportHelp {
+  font-size: 12px;
+  color: var(--muted);
+}
+#exportSummary {
+  font: 13px var(--mono);
+  color: var(--lime);
+}
+#exportProgress {
+  width: 100%;
+  accent-color: var(--lime);
+}
+#exportStatus {
+  color: #e9bf87;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#exportForm .row {
+  margin-top: 16px;
+  justify-content: flex-end;
+}
+@media (max-width: 1100px) {
+  #export span {
+    display: none;
+  }
+  #export {
+    padding: 5px;
+    border: 0;
+  }
+}
+@media (max-width: 450px) {
+  header .brand svg,
+  #open svg {
+    display: none;
+  }
+  #export {
+    padding: 2px;
+  }
+}
