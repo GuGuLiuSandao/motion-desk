@@ -120,7 +120,7 @@ export function createTimeline({
 
   function step(count) {
     const { c, fps } = state();
-    if (c?.d) seek(stepTime(c, count, fps, !!page) / c.d);
+    if (c?.d) seek(null, (item) => stepTime(item, count, fps, !!page));
   }
   $("prev").onclick = () => step(-1);
   $("next").onclick = () => step(1);
@@ -145,7 +145,7 @@ export function createTimeline({
         input.select();
         return toast("请输入从 0 开始的帧号");
       }
-      seek(Number(input.value) / fps / c.d);
+      seek(null, (item) => Math.min(item.d, Number(input.value) / fps));
       input.blur();
     } else if (ev.key === "Escape") input.blur();
     else if (["ArrowDown", "ArrowUp"].includes(ev.key)) {
@@ -163,8 +163,10 @@ export function createTimeline({
     const { c } = state();
     if (!c?.d) return;
     pause();
-    if (!setMark(c, which))
+    const clocks = state().clocks;
+    if (clocks.some((item) => !setMark({ ...item }, which)))
       return toast(which === "start" ? "入点必须早于出点" : "出点必须晚于入点");
+    for (const item of clocks) setMark(item, which);
     update();
   }
   $("markIn").onclick = () => mark("start");
@@ -173,7 +175,7 @@ export function createTimeline({
 
   function jumpToMark(which) {
     const { c } = state();
-    if (c?.d) seek(bounds(c)[which === "start" ? 0 : 1] / c.d);
+    if (c?.d) seek(null, (item) => bounds(item)[which === "start" ? 0 : 1]);
   }
   // Handles stay mounted while dragging so pointer capture survives redraw.
   for (const [id, which] of [
@@ -185,9 +187,14 @@ export function createTimeline({
     const adjust = (time) => {
       const { c, fps } = state();
       if (!c?.d) return;
-      const [a, b] = bounds(c);
-      const gap = Math.min(b - a, 1 / fps);
-      c[which] = isStart ? clamp(time, 0, b - gap) : clamp(time, a + gap, c.d);
+      for (const item of state().clocks) {
+        const [a, b] = bounds(item);
+        const gap = Math.min(b - a, 1 / fps);
+        const target = (time / c.d) * item.d;
+        item[which] = isStart
+          ? clamp(target, 0, b - gap)
+          : clamp(target, a + gap, item.d);
+      }
       jumpToMark(which);
       update();
       hint(

@@ -1,3 +1,4 @@
+import { placeClips } from "./choose.mjs";
 // Local before/after studies. Both sides use the same camera, source, time
 // and window dimensions. The optional root can be a pre-edit working copy.
 import { mkdir, writeFile } from "node:fs/promises";
@@ -105,8 +106,8 @@ try {
     .waitFor({ state: "hidden", timeout: 6500 });
   await shot("versions");
   await page.reload();
-  await page.click('[data-grid="6"]');
   await page.setInputFiles("#file", file);
+  await placeClips(page,6);
   await page.waitForSelector(".cellPlay");
   await page.selectOption("#sync", "progress");
   await page.fill("#bar", "3750");
@@ -144,13 +145,13 @@ try {
     await shot("notes");
     await page.click("#closeReviews");
     await page.click("#clearRange");
-    await page.click('[data-grid="1"]');
+    await page.dblclick(".cell.primary");
     await page.click("#side");
     await page.fill("#bar", "3500");
     await page.click("#trail");
     await page.selectOption("#trailStep", "5");
     await shot("trail");
-    await page.click('[data-grid="6"]');
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 860, height: 570 });
     await page.selectOption("#sync", "time");
     await page.fill("#bar", "4250");

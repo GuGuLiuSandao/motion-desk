@@ -16,7 +16,6 @@ export async function checkPrecision(browser, url) {
     await frame(f);
   };
   await page.goto(url);
-  await $('[data-grid="2"]').click();
   await $("#file").setInputFiles([
     { ...inputFile(1, 72.012, ["慢动作"]), name: "long.glb" },
     { ...inputFile(2, 1, ["快动作"]), name: "short.glb" },

@@ -1,3 +1,4 @@
+import { placeClips } from "./choose.mjs";
 import { inputFile } from "./input.mjs";
 import { strict as assert } from "node:assert";
 
@@ -19,10 +20,6 @@ export async function checkSizes(browser, url) {
     await page.locator(".cell").first().waitFor();
     await page.locator("#file").setInputFiles(inputFile());
     await page.locator(".librow").last().waitFor();
-    await page.click("#multi");
-    for (let i = 0; i < 6; i++) await page.locator(".librow").nth(i).click();
-    await page.click("#place");
-    await page.click("#play");
     for (const [width, height, n] of [
       [1260, 790, 4],
       [860, 570, 6],
@@ -32,7 +29,7 @@ export async function checkSizes(browser, url) {
       [1280, 720, 6],
     ]) {
       await page.setViewportSize({ width, height });
-      await page.click('[data-grid="' + n + '"]');
+      await placeClips(page,n);
       const errors = await page.evaluate(async () => {
         await new Promise((r) =>
           requestAnimationFrame(() => requestAnimationFrame(r)),
@@ -97,7 +94,6 @@ export async function checkSizes(browser, url) {
     viewport: { width: 400, height: 720 },
   });
   await mobile.goto(url);
-  await mobile.click('[data-grid="6"]');
   await mobile.setInputFiles(
     "#file",
     [1, 4, 1.5, 2, 2.5, 3].map((d, i) => ({

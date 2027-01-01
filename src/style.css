@@ -344,7 +344,21 @@ main {
   background: #3c424d;
   box-shadow: 0 1px 4px #0a0c1140;
 }
-#layouts button.active {
+#clearSelection {
+  color: var(--lime);
+  background: #c3f77212;
+  white-space: nowrap;
+}
+#clearSelection:not([hidden]) + #cameraInfo {
+  display: none;
+}
+@media (max-width: 1100px) {
+  #layouts button span,
+  #clearSelection span {
+    display: none;
+  }
+}
+#layouts button:enabled:hover {
   color: var(--lime);
   background: #373f32;
 }
@@ -360,17 +374,11 @@ main {
   isolation: isolate;
   min-width: 0;
   min-height: 0;
-  --cols: 2;
-  --rows: 2;
 }
 #tiles,
 #backdrops {
   position: absolute;
   inset: 0;
-  display: grid;
-  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
-  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
-  gap: var(--gap);
 }
 #backdrops {
   z-index: -2;
@@ -431,9 +439,83 @@ main {
 .cell.selected:after {
   border: 2px solid var(--lime);
 }
-.cell.over:after {
-  background: #c3f77217;
-  border: 2px dashed var(--lime);
+#tiles > .cell,
+#backdrops > .backdrop,
+.divider {
+  position: absolute;
+}
+.selected:not(.primary):after {
+  border-color: #c3f77299;
+}
+.selected:not(.primary) .badge {
+  background: #273529;
+  color: var(--lime);
+  border-color: #c3f77299;
+}
+.divider {
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: col-resize;
+}
+.divider.y {
+  cursor: row-resize;
+}
+.divider:before {
+  content: "";
+  border-radius: 5px;
+  background: #58606e;
+  width: 3px;
+  height: min(34px, 40%);
+  transition:
+    background 0.12s,
+    height 0.12s,
+    width 0.12s;
+}
+.divider.y:before {
+  height: 3px;
+  width: min(34px, 40%);
+}
+.divider:is(:hover, :focus-visible, .resizing):before {
+  background: var(--lime);
+}
+.divider.x:is(:hover, :focus-visible, .resizing):before {
+  height: 92%;
+}
+.divider.y:is(:hover, :focus-visible, .resizing):before {
+  width: 92%;
+}
+.preview {
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+  inset: 4px;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--lime);
+  border-radius: 10px;
+  background: #a1e95230;
+  box-shadow: 0 0 0 100vmax #0b101940;
+}
+.preview span {
+  padding: 6px 10px;
+  background: var(--lime);
+  color: #172010;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+[data-drop="top"] .preview {
+  bottom: 50%;
+}
+[data-drop="bottom"] .preview {
+  top: 50%;
+}
+[data-drop="left"] .preview {
+  right: 50%;
+}
+[data-drop="right"] .preview {
+  left: 50%;
 }
 .cell.empty {
   border: 1px dashed #484f5b;
@@ -1521,9 +1603,6 @@ kbd {
 .vacant .cell.empty {
   border: 0;
   cursor: default;
-}
-.vacant .cell.empty.over:after {
-  display: block;
 }
 #welcome {
   position: absolute;

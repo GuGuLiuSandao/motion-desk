@@ -1,3 +1,4 @@
+import { placeClips } from "./choose.mjs";
 import { strict as assert } from "node:assert";
 import { performer } from "./performer.mjs";
 
@@ -47,8 +48,8 @@ export async function checkWorkflow(browser, url) {
   await page.goto(url);
   await $("#welcome").waitFor();
   assert.equal(await $(".drop:visible").count(), 0);
-  await click('[data-grid="6"]');
   await pick("#welcomeOpen", first);
+  await placeClips(page,6);
   await cell(5).locator(".cellPlay").waitFor();
   assert.equal(await $("#bones").isEnabled(), true);
   const names = await titleList();

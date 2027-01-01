@@ -33,7 +33,7 @@
   try {
     await until(() => $(".cell"), "workbench not mounted");
     check(
-      all(".cell.empty").length === 4 && !$(".librow"),
+      all(".cell.empty").length === 1 && !$(".librow"),
       "expected empty launch",
     );
     await checkpoint("ready", { empty: true });

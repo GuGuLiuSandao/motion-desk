@@ -9,7 +9,6 @@ export async function checkPlayback(browser, url) {
   page.on("pageerror", (e) => errors.push(e.message));
   const $ = (s) => page.locator(s);
   await page.goto(url);
-  await $('[data-grid="2"]').click();
   await $("#file").setInputFiles([
     { ...inputFile(1, 1), name: "short.glb" },
     { ...inputFile(2, 4), name: "long.glb" },

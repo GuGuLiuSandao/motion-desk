@@ -1,3 +1,11 @@
+import {
+  arrange,
+  createLayout,
+  dock,
+  dropZone,
+  leaves,
+  replace,
+} from "./panes.js";
 import { createTimeline } from "./timeline.js";
 import { createReview } from "./review.js";
 import { notesFor } from "./notes.js";
@@ -48,9 +56,8 @@ Object.assign(icons, {
   refresh: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
   search: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15 15l6 6",
   bone: "M14 6a2.8 2.8 0 1 1 5-1 2.8 2.8 0 1 1-1 5l-8 8a2.8 2.8 0 1 1-5 1 2.8 2.8 0 1 1 1-5z",
-  one: "M3 4h18v16H3z",
-  four: "M3 4h18v16H3zM12 4v16M3 12h18",
-  six: "M2 4h20v16H2zM8.6 4v16M15.4 4v16M2 12h20",
+  stack: "M3 4h18v16H3zM3 12h18",
+  arrange: "M3 4h18v16H3zM12 4v16M3 12h18",
   loop: "M6 6h12l-3-3m3 3-3 3M3 15V9q0-3 3-3m12 12H6l3-3m-3 3 3 3m12-12v6q0 3-3 3",
   reset:
     "M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
@@ -163,7 +170,9 @@ manager.setURLModifier((url) => {
 });
 const loader = new GLTFLoader(manager);
 const fmt = (t) => t.toFixed(2),
-  letter = (i) => "ABCDEF"[i],
+  letter = (i) =>
+    (i >= 26 ? letter(Math.floor(i / 26) - 1) : "") +
+    String.fromCharCode(65 + (i % 26)),
   el = (tag, cls = "", txt = "") => {
     const x = document.createElement(tag);
     x.className = cls;
@@ -171,21 +180,14 @@ const fmt = (t) => t.toFixed(2),
     return x;
   };
 let sources = [],
-  slots = Array(6).fill(null),
+  slots = [null],
+  tree = 0,
+  selected = new Set(),
   focus = 0,
-  size = 4,
   solo = false,
   multi = false,
   marked = new Set(),
   drag = null,
-  view = "angle",
-  yaw = 1.02,
-  pitch = 0.14,
-  zoom = 1,
-  bones = false,
-  gridFloor = true,
-  trail = false,
-  trailStep = 3,
   fps = 30,
   comparison = null,
   soloLink = null,
@@ -197,23 +199,91 @@ let sources = [],
   thumbQueue = [],
   thumbTick = 0;
 const active = () => slots[focus],
-  shown = () => (solo ? [focus] : Array.from({ length: size }, (_, i) => i)),
+  shown = () => (solo ? [focus] : leaves(tree)),
   current = () =>
     shown()
       .map((i) => slots[i])
       .filter(Boolean);
+const defaultView = {
+  view: "angle",
+  yaw: 1.02,
+  pitch: 0.14,
+  zoom: 1,
+  bones: false,
+  gridFloor: true,
+  trail: false,
+  trailStep: 3,
+};
+const viewState = () => active()?.camera ?? defaultView;
+const grouped = () => selected.size > 1 && !solo;
+const chosen = (i) => (grouped() ? selected.has(i) : i === focus);
+const targets = () =>
+  shown()
+    .filter(chosen)
+    .map((i) => slots[i])
+    .filter(Boolean);
+const scopeIds = () => (grouped() ? shown().filter(chosen) : shown());
+const scopeItems = () =>
+  scopeIds()
+    .map((i) => slots[i])
+    .filter(Boolean);
 const master = clockState();
 let mode = "single";
 const linked = () => mode !== "single";
-const control = () => (linked() ? master : active());
+const inLink = (i) => linked() && (!grouped() || selected.has(i));
+const control = () =>
+  linked()
+    ? master
+    : active()?.d
+      ? active()
+      : targets().find((o) => o.d) || active();
+const controls = () => (linked() ? [master] : targets().filter((o) => o.d));
 const at = (o) => o.time;
-const playable = () => current().filter((o) => o.d);
-const running = () =>
-  linked() ? master.running : current().some((o) => o.running);
-
+const playable = () => scopeItems().filter((o) => o.d);
+const running = () => master.running || current().some((o) => o.running);
+const scopeRunning = () => controls().some((o) => o.running);
+function editView(change) {
+  for (const o of targets()) Object.assign(o.camera, change);
+  cameraUI();
+  draw();
+}
+function clearGroup() {
+  if (selected.size && linked()) {
+    for (const o of scopeItems()) o.running = master.running && o.time < o.d;
+    master.running = false;
+    mode = "single";
+  }
+  selected.clear();
+}
+function choosePane(i, shift = false, keep = false) {
+  if (shift && slots[i] && !solo) {
+    if (!grouped() && slots[focus]) selected.add(focus);
+    if (selected.has(i) && selected.size > 1) {
+      if (selected.size === 2) {
+        focus = [...selected].find((k) => k !== i);
+        clearGroup();
+      } else {
+        selected.delete(i);
+        if (focus === i) focus = [...selected].at(-1);
+      }
+    } else {
+      selected.add(i);
+      focus = i;
+      if (selected.size < 2) selected.clear();
+    }
+  } else {
+    if (!keep || !selected.has(i)) clearGroup();
+    focus = i;
+  }
+  updateSpan();
+  selection();
+  draw();
+  schedule();
+}
 function align() {
   if (!linked()) return;
-  for (const o of current()) {
+  for (const o of scopeItems()) {
+    o.running = false;
     // Animation durations are float32. A typed 0.8 s and a 0.800000012 s
     // tail represent the same frame in the review UI.
     o.time =
@@ -229,7 +299,7 @@ function updateSpan() {
   for (const o of slots) if (o && !visible.includes(o)) o.running = false;
   resizeClock(
     master,
-    Math.max(0, ...visible.map((o) => o.d)),
+    Math.max(0, ...scopeItems().map((o) => o.d)),
     mode === "progress",
   );
   if (linked() && playable().length < 2) {
@@ -244,8 +314,8 @@ function setMode(next) {
   const anchor = active()?.d ? active() : playable()[0];
   if (next === mode || !anchor) return;
   const prior = linked() ? master : anchor;
-  const moving = running();
-  for (const o of current()) o.running = false;
+  const moving = linked() ? master.running : playable().some((o) => o.running);
+  for (const o of scopeItems()) o.running = false;
   // Changing the alignment must not rewind the group to a held short clip.
   if (!linked())
     master.time =
@@ -334,6 +404,7 @@ function make(e) {
     });
   return {
     ...clockState(),
+    camera: { ...defaultView },
     s,
     e,
     i,
@@ -395,7 +466,9 @@ function sample(o, seconds) {
   o.mix.update(0);
 }
 function trailPoses(o) {
-  if (!trail || !o?.d || o !== active() || control()?.running) return [];
+  if (!o?.camera.trail || !o.d || !targets().includes(o) || scopeRunning())
+    return [];
+  const { trailStep } = o.camera;
   const dt = trailStep / fps;
   return [o.time - dt, o.time + dt].map((t) =>
     t < -1e-6 || t > o.d + 1e-6 ? null : clamp(t, 0, o.d),
@@ -439,6 +512,7 @@ function extendBounds(o) {
   }
 }
 function renderOne(o, u, x, y, w, h, small = false) {
+  const { yaw, pitch, zoom, bones, gridFloor } = o.camera;
   subjectBounds.makeEmpty();
   if (!small)
     for (const t of trailPoses(o)) {
@@ -522,12 +596,13 @@ function draw() {
     if (!o) continue;
     const t = at(o);
     renderOne(o, o.d ? t / o.d : 0, ...r.rect);
-    const hold = mode === "time" && o.d && t === o.d && o.d < master.d;
+    const hold =
+      inLink(r.i) && mode === "time" && o.d && t === o.d && o.d < master.d;
     r.cell.classList.toggle("holding", !!hold);
-    const rate = linked()
+    const rate = inLink(r.i)
       ? master.rate * (mode === "progress" ? o.d / master.d : 1)
       : o.rate;
-    const on = linked() ? master.running : o.running;
+    const on = inLink(r.i) ? master.running : o.running;
     r.cell.classList.toggle("running", on && !hold && !!o.d);
     r.cell.style.setProperty("--played", fraction(o) * 100 + "%");
     const label = !o.d
@@ -549,7 +624,7 @@ function draw() {
         for (let i = 0; i < 2; i++) {
           const mark = r.legend.children[i];
           mark.hidden = poses[i] == null;
-          mark.textContent = (i ? "后" : "前") + trailStep + " 帧";
+          mark.textContent = (i ? "后" : "前") + o.camera.trailStep + " 帧";
         }
     }
     if (r.button) {
@@ -577,22 +652,28 @@ function draw() {
   if (document.activeElement !== $("frame"))
     $("frame").value = frame(c?.time || 0, fps, c?.d);
   $("target").title = o ? o.name + "  " + fmt(o.time) + " s" : "未选择";
-  const on = !!c?.running;
+  const on = scopeRunning();
   if ($("play").dataset.on !== String(on)) {
     $("play").dataset.on = String(on);
     $("play").innerHTML = icon(on ? "pause" : "play");
   }
   const scope = linked()
     ? "联动 " + playable().length + " 格"
-    : letter(focus) + " 格";
+    : grouped()
+      ? "已选 " + selected.size + " 格"
+      : letter(focus) + " 格";
   const moving = refs
     .filter((r) => r.cell.classList.contains("running"))
     .map((r) => letter(r.i));
-  const scopeLabel = linked()
-    ? scope
-    : moving.length
-      ? moving.join(" ") + " 播放中"
-      : "独立播放";
+  const scopeLabel = grouped()
+    ? selected.size <= 6
+      ? scopeIds().map(letter).join(" · ")
+      : scope
+    : linked()
+      ? scope
+      : moving.length
+        ? moving.join(" ") + " 播放中"
+        : "独立播放";
   if ($("scope").textContent !== scopeLabel)
     $("scope").textContent = scopeLabel;
   const localTime = $("focusTime");
@@ -615,8 +696,9 @@ function draw() {
   );
   const all = running() ? "全部暂停" : "全部播放";
   if ($("all").textContent !== all) $("all").textContent = all;
-  $("all").disabled = !master.d;
-  $("all").hidden = linked() || playable().length < 2;
+  $("all").disabled = !current().some((o) => o.d);
+  $("all").hidden =
+    (linked() && !grouped()) || current().filter((o) => o.d).length < 2;
   const description = !c?.d
     ? o
       ? "静态模型"
@@ -625,7 +707,9 @@ function draw() {
         ? "同秒对齐 · 短动作停在尾帧"
         : mode === "progress"
           ? "等比变速 · 与最长动作同步结束"
-          : "空格控制 " + letter(focus) + " 格") +
+          : grouped()
+            ? "一起播放 · 按比例定位"
+            : "空格控制 " + scope) +
       " · " +
       (c.loop ? "循环" : "单次");
   if ($("policy").textContent !== description)
@@ -642,7 +726,8 @@ function tick(now) {
     if (linked()) {
       advance(master, dt);
       align();
-    } else for (const o of current()) advance(o, dt);
+    }
+    for (const o of current()) if (o.running) advance(o, dt);
     draw();
   }
   raf = running() ? requestAnimationFrame(tick) : 0;
@@ -657,20 +742,21 @@ function schedule() {
   }
 }
 function play(on) {
-  toggle(control(), on);
+  for (const c of controls()) toggle(c, on);
   align();
   schedule();
   draw();
 }
-function seek(p) {
-  const c = control();
-  if (!c?.d) return;
-  c.time = clamp(p, 0, 1) * c.d;
+function seek(p, position) {
+  for (const c of controls())
+    c.time = position ? position(c) : clamp(p, 0, 1) * c.d;
   play(false);
 }
+const layoutPanes = createLayout(stage, measure);
 function measure() {
   const a = stage.getBoundingClientRect();
   if (!a.width || !a.height) return;
+  layoutPanes(solo ? focus : tree, refs, $("tiles"));
   // Keep measurements in CSS pixels. Three.js applies the screen ratio once.
   const ratio = Math.min(window.devicePixelRatio || 1, 1.25);
   if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
@@ -792,11 +878,14 @@ function list() {
       check.type = "checkbox";
       check.tabIndex = -1;
       b.append(thumb, info, mark, grip, check);
-      b.onclick = () => {
+      b.onclick = (ev) => {
+        if (ev.shiftKey && !multi) {
+          multi = true;
+          if (active()) marked.add(active().e);
+        }
         if (multi) {
           if (marked.has(e)) marked.delete(e);
-          else if (marked.size < 6) marked.add(e);
-          else return toast("一次最多选 6 个动作");
+          else marked.add(e);
           updateRows();
         } else put([e], focus, true);
       };
@@ -840,8 +929,9 @@ function updateRows() {
       const e = slots[i].e;
       map.set(e, (map.get(e) || "") + letter(i));
     }
+  const picked = multi ? marked : new Set(targets().map((o) => o.e));
   for (const { b, e, mark, grip, check } of rows) {
-    b.classList.toggle("chosen", multi ? marked.has(e) : active()?.e === e);
+    b.classList.toggle("chosen", picked.has(e));
     mark.hidden = multi || !map.has(e);
     if (!mark.hidden) mark.textContent = map.get(e);
     b.classList.toggle(
@@ -856,13 +946,13 @@ function updateRows() {
   $("multi").textContent = multi ? "取消" : "多选";
   $("multi").classList.toggle("active", multi);
   $("place").hidden = !multi;
-  $("place").textContent = "加入对比  (" + marked.size + "/6)";
+  $("place").textContent = "加入对比  (" + marked.size + ")";
   $("place").disabled = !marked.size;
 }
 function endDrag() {
   stage.classList.remove("dropping");
   drag = null;
-  document.querySelectorAll(".over").forEach((c) => c.classList.remove("over"));
+  clearPreview();
 }
 function startDrag(ev, d) {
   drag = d;
@@ -872,35 +962,109 @@ function startDrag(ev, d) {
     d.entries ? d.entries.map((e) => e.name).join(", ") : letter(d.i),
   );
 }
-function put(entries, index, autoplay = false) {
+function clearPreview() {
+  for (const cell of stage.querySelectorAll("[data-drop]")) {
+    delete cell.dataset.drop;
+    cell.querySelector(".preview")?.remove();
+  }
+}
+function preview(cell, side) {
+  if (cell.dataset.drop === side) return;
+  clearPreview();
+  cell.dataset.drop = side;
+  const hint = el("div", "preview");
+  const label =
+    side === "center"
+      ? drag?.i != null
+        ? "交换位置"
+        : "替换画面"
+      : { left: "左侧", right: "右侧", top: "上方", bottom: "下方" }[side] +
+        "分屏";
+  hint.append(el("span", "", label));
+  cell.append(hint);
+}
+function allocate(o) {
+  let id = slots.findIndex((v) => !v);
+  if (id === -1) id = slots.length;
+  slots[id] = o;
+  return id;
+}
+function put(
+  entries,
+  index,
+  autoplay = false,
+  side = "center",
+  rebuild = false,
+) {
   if (!entries.length) return;
   if (comparison) {
     exitComparison(false);
     index = focus;
   }
-  if (entries.length > 1 || active()?.e !== entries[0]) soloLink = null;
-  if (entries.length > 1) solo = false;
-  if (entries.length > size)
-    size = entries.length <= 2 ? 2 : entries.length <= 4 ? 4 : 6;
-  for (let j = 0; j < Math.min(entries.length, size); j++) {
-    const i = (index + j) % size;
-    if (slots[i]?.e !== entries[j]) {
-      free(slots[i]);
-      slots[i] = make(entries[j]);
-    }
+  if (!slots[index] && slots.some(Boolean)) index = focus;
+  clearGroup();
+  if (solo && (rebuild || entries.length > 1 || side !== "center"))
+    soloView(false);
+  let placed;
+  if (rebuild || !slots.some(Boolean)) {
+    const old = slots.slice();
+    slots = entries.map((e) => {
+      const k = old.findIndex((o) => o?.e === e);
+      if (k < 0) return make(e);
+      const o = old[k];
+      old[k] = null;
+      return o;
+    });
+    old.forEach(free);
+    placed = slots.map((_, i) => i);
+    tree = arrange(placed);
+    focus = 0;
+  } else {
+    placed = entries.map((e, j) => {
+      if (j || side !== "center") return allocate(make(e));
+      if (slots[index]?.e !== e) {
+        const next = make(e);
+        if (slots[index]) next.camera = { ...slots[index].camera };
+        free(slots[index]);
+        slots[index] = next;
+      }
+      return index;
+    });
+    tree = dock(tree, index, arrange(placed), side);
+    focus = placed[0];
   }
-  focus = index;
+  if (multi && placed.length > 1) selected = new Set(placed);
+  soloLink = null;
   marked.clear();
   multi = false;
   endDrag();
   refresh();
-  if (autoplay && !linked()) play(true);
+  if (autoplay && (!linked() || grouped())) play(true);
 }
-function swap(a, b) {
-  if (a !== b) [slots[a], slots[b]] = [slots[b], slots[a]];
-  focus = b;
-  endDrag();
+function movePane(a, b, side) {
+  if (a === b || comparison || !slots[a] || !slots[b]) return;
+  clearGroup();
+  if (side === "center") [slots[a], slots[b]] = [slots[b], slots[a]];
+  else tree = dock(replace(tree, a, null), b, a, side);
+  focus = side === "center" ? b : a;
   refresh();
+}
+function splitPane(side) {
+  if (comparison || !active()) return;
+  if (solo) soloView(false);
+  clearGroup();
+  const o = active(),
+    id = allocate(replaceClip(o, o.e));
+  tree = dock(tree, focus, id, side);
+  focus = id;
+  refresh();
+}
+function removePane(i) {
+  if (selected.has(i)) clearGroup();
+  free(slots[i]);
+  slots[i] = null;
+  tree = replace(tree, i, null) ?? 0;
+  if (!active()) focus = leaves(tree)[0];
 }
 function soloView(on) {
   if (on === solo) return;
@@ -930,21 +1094,9 @@ function soloView(on) {
   }
   solo = on;
 }
-function resize(n) {
-  if (comparison && n > 2) exitComparison(false);
-  if (n === 1) {
-    if (!active()) focus = slots.findIndex((x) => !!x);
-    if (focus < 0) focus = 0;
-    soloView(true);
-  } else {
-    soloView(false);
-    size = n;
-    if (focus >= n) focus = 0;
-  }
-  refresh();
-}
 function expand(i) {
   if (!slots[i]) return;
+  if (!solo) clearGroup();
   focus = i;
   soloView(!solo);
   refresh();
@@ -959,10 +1111,8 @@ function actions(cell, i) {
       () => {
         if (comparison) return exitComparison();
         soloLink = null;
-        free(slots[i]);
-        slots[i] = null;
         if (solo) solo = false;
-        if (!active()) focus = shown().find((k) => slots[k]) ?? i;
+        removePane(i);
         refresh();
       },
     ],
@@ -983,12 +1133,9 @@ function refresh() {
   $("tiles").replaceChildren();
   $("backdrops").replaceChildren();
   refs = [];
-  const n = solo ? 1 : size;
   stage.classList.toggle("vacant", !sources.length);
   $("welcome").hidden = !!sources.length;
   stage.classList.toggle("comparing", !!comparison);
-  stage.style.setProperty("--cols", n === 6 ? 3 : n === 1 ? 1 : 2);
-  stage.style.setProperty("--rows", n > 2 ? 2 : 1);
   for (const i of shown()) {
     const o = slots[i],
       cell = el("div", "cell" + (!o ? " empty" : ""));
@@ -1013,7 +1160,7 @@ function refresh() {
           el("span", "revision", (i === 0 ? "上版" : "新版") + " V" + o.s.rev),
         );
       handle.append(name);
-      handle.title = "拖动交换位置 · " + o.name;
+      handle.title = "拖到中央交换，拖到边缘分屏 · " + o.name;
       handle.draggable = !comparison;
       handle.ondragstart = (ev) => startDrag(ev, { i });
       handle.ondragend = endDrag;
@@ -1025,12 +1172,11 @@ function refresh() {
       const bottom = el("div", "bottom"),
         src = el("span", "cut", o.s.name + " · V" + o.s.rev);
       src.title = src.textContent;
-      if (o.d && !linked()) {
+      if (o.d) {
         const b = el("button", "cellPlay");
         b.onclick = () => {
-          focus = i;
-          selection();
-          play(!o.running);
+          choosePane(i, false, true);
+          play(!scopeRunning());
         };
         bottom.append(b);
       }
@@ -1045,37 +1191,18 @@ function refresh() {
         const scrub = el("input", "cellBar");
         scrub.type = "range";
         scrub.max = 10000;
-        scrub.title =
-          letter(i) +
-          " 格进度" +
-          (linked() ? " · 同步定位所有格" : " · 只定位此格");
-        scrub.setAttribute("aria-label", scrub.title);
         const choose = () => {
-          if (focus !== i) {
-            focus = i;
-            selection();
-          }
+          if (focus !== i) choosePane(i, false, true);
         };
-        scrub.onfocus = () => {
-          if (focus !== i) {
-            choose();
-            draw();
-          }
-        };
+        scrub.onfocus = choose;
         scrub.onpointerdown = () => {
           choose();
           play(false);
         };
         scrub.oninput = () => {
+          const time = (o.d * Number(scrub.value)) / 10000;
           choose();
-          seek(
-            positionFor(
-              mode,
-              o,
-              control(),
-              (o.d * Number(scrub.value)) / 10000,
-            ),
-          );
+          seek(positionFor(mode, o, control(), time));
         };
         cell.append(scrub);
       }
@@ -1088,56 +1215,73 @@ function refresh() {
           : "<span>拖入 GLB 文件</span>");
       cell.append(plus);
     }
+    const zone = (ev) =>
+      o && !comparison ? dropZone(ev, cell.getBoundingClientRect()) : "center";
     cell.ondragover = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      if (drag?.i === i) return clearPreview();
       ev.dataTransfer.dropEffect = drag?.i != null ? "move" : "copy";
-      cell.classList.add("over");
+      if (o && !comparison) preview(cell, zone(ev));
+      else stage.classList.add("dropping");
     };
     cell.ondragleave = (ev) => {
-      if (!cell.contains(ev.relatedTarget)) cell.classList.remove("over");
+      if (!cell.contains(ev.relatedTarget) && cell.dataset.drop) clearPreview();
     };
     cell.ondrop = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const data = drag;
+      const data = drag,
+        side = zone(ev);
       endDrag();
-      if (data?.entries) return put(data.entries, i);
-      if (data?.i != null) return swap(data.i, i);
-      dropFiles(ev, i);
+      if (data?.entries) return put(data.entries, i, false, side);
+      if (data?.i != null) return movePane(data.i, i, side);
+      dropFiles(ev, i, side);
     };
     cell.ondblclick = (ev) => {
       if (!ev.target.closest("button,input")) expand(i);
     };
     cell.onpointerdown = (ev) => {
       if (ev.target.closest("button,input") || ev.button !== 0) return;
-      if (focus !== i) {
-        focus = i;
-        selection();
-        draw();
-      }
-      if (!o || ev.target.closest(".handle")) return;
+      if (ev.shiftKey) return choosePane(i, true);
+      const preserve = grouped() && chosen(i);
+      choosePane(i, false, true);
+      if (!o || ev.target.closest(".handle") || !ev.isTrusted) return;
       cell.setPointerCapture(ev.pointerId);
-      let x = ev.clientX,
+      const x = ev.clientX,
         y = ev.clientY;
+      let moved = false;
+      const start = targets().map((o) => ({ ...o.camera, owner: o }));
       cell.onpointermove = (e) => {
         if (!cell.hasPointerCapture(e.pointerId)) return;
-        yaw -= (e.clientX - x) * 0.012;
-        pitch = Math.max(
-          -1.38,
-          Math.min(1.38, pitch + (e.clientY - y) * 0.008),
-        );
-        x = e.clientX;
-        y = e.clientY;
-        view = "";
+        const dx = e.clientX - x,
+          dy = e.clientY - y;
+        if (!moved && Math.hypot(dx, dy) < 3) return;
+        moved = true;
+        for (const c of start)
+          Object.assign(c.owner.camera, {
+            yaw: c.yaw - dx * 0.012,
+            pitch: clamp(c.pitch + dy * 0.008, -1.38, 1.38),
+            view: "",
+          });
         cameraUI();
         draw();
+      };
+      cell.onpointerup = cell.onpointercancel = (e) => {
+        cell.onpointermove = cell.onpointerup = cell.onpointercancel = null;
+        if (preserve && !moved && e.type === "pointerup") choosePane(i);
       };
     };
     cell.onwheel = (ev) => {
       ev.preventDefault();
       if (!o) return;
-      zoom = Math.max(0.2, Math.min(7, zoom * Math.exp(-ev.deltaY * 0.0017)));
+      if (focus !== i) choosePane(i, false, true);
+      for (const item of targets())
+        item.camera.zoom = clamp(
+          item.camera.zoom * Math.exp(-ev.deltaY * 0.0017),
+          0.2,
+          7,
+        );
       cameraUI();
       draw();
     };
@@ -1145,6 +1289,7 @@ function refresh() {
     refs.push({
       i,
       cell,
+      bg,
       rate,
       readout,
       button: cell.querySelector(".cellPlay"),
@@ -1157,6 +1302,7 @@ function refresh() {
   schedule();
 }
 function cameraUI() {
+  const { view, zoom, bones, gridFloor, trail, trailStep } = viewState();
   for (const k in angles) $(k).classList.toggle("active", view === k);
   $("bones").classList.toggle("active", bones);
   $("bones").setAttribute("aria-pressed", String(bones));
@@ -1183,7 +1329,29 @@ function cameraUI() {
 }
 function selection() {
   const o = active();
-  for (const r of refs) r.cell.classList.toggle("selected", r.i === focus);
+  for (const r of refs) {
+    r.cell.classList.toggle("selected", chosen(r.i));
+    r.cell.classList.toggle("primary", r.i === focus);
+    if (r.button) r.button.hidden = inLink(r.i);
+    if (r.scrub) {
+      r.scrub.title =
+        letter(r.i) +
+        " 格进度 · " +
+        (inLink(r.i)
+          ? "联动定位"
+          : grouped() && chosen(r.i)
+            ? "定位所选画面"
+            : "定位此格");
+      r.scrub.setAttribute("aria-label", r.scrub.title);
+    }
+  }
+  for (const b of $("layouts").querySelectorAll("button"))
+    b.disabled = !o || !!comparison;
+  $("arrange").disabled ||= leaves(tree).length < 2;
+  $("clearSelection").hidden = !grouped();
+  $("clearSelection").querySelector("span").textContent =
+    "已选 " + selected.size + " 格";
+
   $("tagButton").disabled = !o;
   $("tagButton").classList.toggle("active", !!o?.e.tags.length);
   $("target").textContent = o?.name || "空位";
@@ -1205,8 +1373,6 @@ function selection() {
   $("compare").title =
     (comparison ? "返回工作台" : "左右对比版本") + "（Shift + V）";
   $("watchLabel").hidden = !sources.some((s) => s.handle || s.nativeWatch);
-  for (const b of document.querySelectorAll("[data-grid]"))
-    b.classList.toggle("active", +b.dataset.grid === (solo ? 1 : size));
   for (const id of [
     "prev",
     "next",
@@ -1221,7 +1387,9 @@ function selection() {
   ])
     $(id).disabled = !control()?.d;
   $("sync").disabled = playable().length < 2;
-  $("sync").options[0].textContent = letter(focus) + " 格 · 独立";
+  $("sync").options[0].textContent = grouped()
+    ? "多选 · 独立"
+    : letter(focus) + " 格 · 独立";
   $("sync").value = mode;
   $("time").title = linked()
     ? "联动总时间 · 取最长动作时长"
@@ -1230,47 +1398,39 @@ function selection() {
     "aria-label",
     linked() ? "跳转到联动时间轴帧号" : "跳转到帧",
   );
-  $("bones").disabled = !current().some((x) => x.s.hasBones);
+  $("bones").disabled = !targets().some((x) => x.s.hasBones);
   cameraUI();
   updateTimeline();
   updateRows();
 }
 for (const k in angles)
   $(k).onclick = () => {
-    view = k;
-    [yaw] = angles[k];
-    pitch = k === "angle" ? 0.14 : 0.025;
-    zoom = 1;
-    cameraUI();
-    draw();
+    editView({
+      view: k,
+      yaw: angles[k][0],
+      pitch: k === "angle" ? 0.14 : 0.025,
+      zoom: 1,
+    });
   };
 $("trail").onclick = () => {
-  trail = !trail;
+  const trail = !viewState().trail;
   if (trail) play(false);
-  cameraUI();
-  draw();
+  editView({ trail });
 };
 $("trailStep").onchange = () => {
-  trailStep = Number($("trailStep").value);
   play(false);
+  editView({ trailStep: Number($("trailStep").value) });
   $("trailStep").blur();
 };
-$("gridFloor").onclick = () => {
-  gridFloor = !gridFloor;
-  cameraUI();
-  draw();
-};
+$("gridFloor").onclick = () => editView({ gridFloor: !viewState().gridFloor });
 $("reset").onclick = () => $("angle").click();
 $("loop").onclick = () => {
-  control().loop = !control().loop;
+  const loop = !control().loop;
+  for (const c of controls()) c.loop = loop;
   cameraUI();
   draw();
 };
-$("bones").onclick = () => {
-  bones = !bones;
-  cameraUI();
-  draw();
-};
+$("bones").onclick = () => editView({ bones: !viewState().bones });
 const {
   update: updateTimeline,
   position: timelinePosition,
@@ -1283,7 +1443,11 @@ const {
     mode,
     fps,
     letter: letter(focus),
-    items: shown().map((i) => ({ letter: letter(i), duration: slots[i]?.d })),
+    clocks: controls(),
+    items: scopeIds().map((i) => ({
+      letter: letter(i),
+      duration: slots[i]?.d,
+    })),
   }),
   seek,
   pause: () => play(false),
@@ -1295,16 +1459,17 @@ const {
   toast,
   el,
 });
-$("play").onclick = () => play(!control().running);
+$("play").onclick = () => play(!scopeRunning());
 $("all").onclick = () => {
   const on = !running();
-  if (linked()) return play(on);
-  for (const o of playable()) toggle(o, on);
+  if (linked()) toggle(master, on);
+  for (const i of shown()) if (!inLink(i)) toggle(slots[i], on);
+  align();
   schedule();
   draw();
 };
 $("speed").onchange = () => {
-  control().rate = Number($("speed").value);
+  for (const c of controls()) c.rate = Number($("speed").value);
   draw();
   $("speed").blur();
 };
@@ -1341,10 +1506,15 @@ $("multi").onclick = () => {
   marked.clear();
   updateRows();
 };
-$("place").onclick = () => put([...marked], 0, true);
-document
-  .querySelectorAll("[data-grid]")
-  .forEach((b) => (b.onclick = () => resize(+b.dataset.grid)));
+$("place").onclick = () => put([...marked], 0, true, "center", true);
+$("splitRight").onclick = () => splitPane("right");
+$("splitBelow").onclick = () => splitPane("bottom");
+$("arrange").onclick = () => {
+  if (solo) soloView(false);
+  tree = arrange(leaves(tree));
+  refresh();
+};
+$("clearSelection").onclick = () => choosePane(focus);
 const review = createReview({
   active,
   sources: () => sources,
@@ -1367,15 +1537,8 @@ const review = createReview({
     fps,
     group:
       linked() && o.d ? { mode, time: master.time, duration: master.d } : null,
-    view,
-    angle: angles[view]?.[1] || "自定义",
-    yaw,
-    pitch,
-    zoom,
-    bones,
-    gridFloor,
-    trail,
-    trailStep,
+    ...o.camera,
+    angle: angles[o.camera.view]?.[1] || "自定义",
   }),
   pause: () => play(false),
   jump: restoreNote,
@@ -1403,7 +1566,8 @@ document.addEventListener("keydown", (e) => {
     return;
   if (e.isComposing) return;
   if (e.key === "Escape") {
-    if (solo) return resize(size);
+    if (solo) return expand(focus);
+    if (grouped()) return choosePane(focus);
     if (comparison) return exitComparison();
     if (multi) return $("multi").click();
   }
@@ -1447,12 +1611,10 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat) shortcut ? $(shortcut).click() : review.start();
     return;
   }
-  const number = Number(e.key) - 1;
+  const number = Number(e.code.replace(/^Digit/, "")) - 1;
   if (shown().includes(number)) {
     e.preventDefault();
-    focus = number;
-    selection();
-    draw();
+    choosePane(number, e.shiftKey);
     return;
   }
   if (e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
@@ -1485,11 +1647,7 @@ function removeSource(s) {
   if (busy) return;
   if (comparison) exitComparison(false);
   soloLink = null;
-  for (let i = 0; i < 6; i++)
-    if (slots[i]?.s === s) {
-      free(slots[i]);
-      slots[i] = null;
-    }
+  for (const i of leaves(tree)) if (slots[i]?.s === s) removePane(i);
   sources = sources.filter((x) => x !== s);
   if (!sources.length) {
     multi = false;
@@ -1498,7 +1656,7 @@ function removeSource(s) {
   for (const x of sources) if (x.prev === s) x.prev = null;
   for (const e of s.entries) marked.delete(e);
   cleanup(s);
-  if (!active() && solo) solo = false;
+  if (solo && (!active() || leaves(tree).length === 1)) solo = false;
   focus = active() ? focus : (shown().find((i) => slots[i]) ?? 0);
   list();
   refresh();
@@ -1529,6 +1687,7 @@ function replaceClip(o, e) {
   resizeClock(temp, next.d, true);
   Object.assign(next, temp);
   next.running = o.running && !!next.d;
+  next.camera = { ...o.camera };
   next.rate = o.rate;
   next.loop = o.loop;
   return next;
@@ -1572,12 +1731,13 @@ function enterComparison() {
   if (!e) return toast("另一版没有对应的同名动作");
   const other = replaceClip(o, e);
   const pair = o.s.prev ? [other, o] : [o, other];
-  // Retain the original six slots, including hidden ones. The selected
+  // Retain the original panes, including hidden ones. The selected
   // instance is shared with the pair so its edits survive the return trip.
   comparison = {
     slots,
     focus,
-    size,
+    tree,
+    selected,
     solo,
     mode,
     soloLink,
@@ -1586,10 +1746,11 @@ function enterComparison() {
   };
   for (const item of allSlots()) item.running = false;
   other.running = false;
-  slots = [...pair, null, null, null, null];
+  slots = pair;
+  tree = arrange([0, 1]);
+  selected = new Set();
   solo = false;
   soloLink = null;
-  size = 2;
   focus = 1;
   mode = o.d && other.d ? "progress" : "single";
   const d = Math.max(o.d, other.d);
@@ -1607,7 +1768,7 @@ function exitComparison(repaint = true) {
   const prior = comparison;
   comparison = null;
   for (const o of slots) if (o && !prior.slots.includes(o)) free(o);
-  ({ slots, focus, size, solo, mode, soloLink } = prior);
+  ({ slots, focus, tree, selected, solo, mode, soloLink } = prior);
   Object.assign(master, prior.clock, { running: false });
   if (
     linked() &&
@@ -1616,7 +1777,7 @@ function exitComparison(repaint = true) {
   ) {
     resizeClock(
       master,
-      Math.max(0, ...current().map((o) => o.d)),
+      Math.max(0, ...scopeItems().map((o) => o.d)),
       mode === "progress",
     );
     master.time = positionFor(mode, active(), master, active().time) * master.d;
@@ -1642,6 +1803,10 @@ function restoreNote(n) {
     soloView(false);
     refresh();
   }
+  if (grouped()) {
+    clearGroup();
+    updateSpan();
+  }
   if (!matchNote(active())) {
     const i = shown().find((k) => matchNote(slots[k]));
     if (i != null) focus = i;
@@ -1657,14 +1822,16 @@ function restoreNote(n) {
   if (o.draft !== n) review.archive(o);
   o.draft = n;
   fps = n.fps;
-  view = n.view;
-  yaw = n.yaw;
-  pitch = n.pitch;
-  zoom = n.zoom;
-  bones = n.bones;
-  gridFloor = n.gridFloor !== false;
-  trail = !!n.trail;
-  trailStep = [1, 3, 5, 10].includes(n.trailStep) ? n.trailStep : 3;
+  o.camera = {
+    view: n.view,
+    yaw: n.yaw,
+    pitch: n.pitch,
+    zoom: n.zoom,
+    bones: n.bones,
+    gridFloor: n.gridFloor !== false,
+    trail: !!n.trail,
+    trailStep: [1, 3, 5, 10].includes(n.trailStep) ? n.trailStep : 3,
+  };
   selection();
   if (o.d) seek(notePosition(mode, o, control(), n));
   else draw();
@@ -1678,7 +1845,13 @@ function loading(name = "") {
     ? "正在读取 " + name
     : "";
 }
-async function ingest(files, index, update = null, auto = false) {
+async function ingest(
+  files,
+  index,
+  update = null,
+  auto = false,
+  side = "center",
+) {
   if (busy) return toast("正在读取文件，完成后可继续导入");
   if (!files.length) return;
   loading(files[0].f.name);
@@ -1686,7 +1859,7 @@ async function ingest(files, index, update = null, auto = false) {
   const batch = [],
     failed = [];
   try {
-    for (const { f, h } of files.slice(0, 6)) {
+    for (const { f, h } of files) {
       try {
         loading(f.name);
         if (!f.name.toLowerCase().endsWith(".glb"))
@@ -1743,8 +1916,10 @@ async function ingest(files, index, update = null, auto = false) {
           !solo &&
           batch.length === 1;
         put(
-          fillLayout ? batch[0].s.entries.slice(0, size) : batch,
+          fillLayout ? batch[0].s.entries.slice(0, 4) : batch,
           index ?? focus,
+          false,
+          side,
         );
       } else refresh();
     }
@@ -1760,7 +1935,6 @@ async function ingest(files, index, update = null, auto = false) {
               ? "。已导入 " + batch.length + " 个有效文件"
               : ""),
       );
-    else if (files.length > 6) toast("一次最多导入 6 个文件，已导入前 6 个");
     else if (changed)
       toast(
         auto
@@ -1807,7 +1981,7 @@ $("file").onchange = (e) =>
     null,
     oldForOpen,
   );
-async function dropFiles(ev, i) {
+async function dropFiles(ev, i, side = "center") {
   const dt = ev.dataTransfer,
     files = [...dt.files];
   const handles = [...dt.items].map((it) =>
@@ -1818,8 +1992,10 @@ async function dropFiles(ev, i) {
   );
   const o = slots[i ?? focus];
   const old =
-    inputs.length === 1 && o && o.s.name === files[0].name ? o.s : null;
-  await ingest(inputs, i, old);
+    side === "center" && inputs.length === 1 && o && o.s.name === files[0].name
+      ? o.s
+      : null;
+  await ingest(inputs, i, old, false, side);
 }
 document.ondragover = (e) => {
   e.preventDefault();
@@ -1964,7 +2140,10 @@ function start() {
           }
         : null,
       mode,
-      layout: solo ? 1 : size,
+      layout: shown().length,
+      selected: shown()
+        .filter((i) => chosen(i) && slots[i])
+        .map(letter),
       drafts: allSlots().filter((o) => o.draft && !o.s.notes.includes(o.draft))
         .length,
       slots: shown().flatMap((i) => {
@@ -1977,7 +2156,7 @@ function start() {
                 version: o.s.rev,
                 index: o.i + 1,
                 name: o.name,
-                playing: linked() ? master.running && o.time < o.d : o.running,
+                playing: inLink(i) ? master.running && o.time < o.d : o.running,
                 time: +fmt(at(o)),
                 duration: o.d,
                 savedNotes: o.s.notes.filter((n) => n.clip === o.i).length,
@@ -2048,12 +2227,12 @@ async function desktopImport(job, read) {
       if (comparison) exitComparison(false);
       soloLink = null;
       slots.forEach(free);
-      slots.fill(null);
-      solo = chosen.length === 1;
-      size = chosen.length <= 2 ? 2 : chosen.length <= 4 ? 4 : 6;
+      slots = [null];
+      focus = tree = 0;
+      solo = false;
+      selected.clear();
       mode = "single";
       Object.assign(master, clockState());
-      zoom = 1;
       $("search").value = "";
       list();
       $("list").scrollTop = 0;

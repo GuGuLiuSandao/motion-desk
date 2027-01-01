@@ -25,7 +25,7 @@ export async function checkVariants(browser, url) {
   await $(".cellPlay").nth(3).waitFor();
   await $('[data-slot="1"]').click();
   await $("#bar").fill("7500");
-  await $('[data-grid="1"]').click();
+  await $('[data-slot="1"]').dblclick();
   await pick(inputFile(2, 1.5, ["侧移", "侧移", "转身"]));
   await $("#toast").filter({ hasText: "缺少动作「登阶」" }).waitFor();
   assert.equal(await $(".src").count(), 1);

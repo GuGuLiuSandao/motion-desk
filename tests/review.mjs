@@ -1,3 +1,4 @@
+import { checkPanes } from "./panes.mjs";
 import { checkSizes } from "./viewport.mjs";
 import { chromium } from "playwright-core";
 import { createServer, preview } from "vite";
@@ -59,9 +60,9 @@ try {
     row = (i) => $(".librow").nth(i),
     cell = (i) => $(".cell").nth(i);
   const empty = async () => {
-    await cell(3).waitFor();
+    await cell(0).waitFor();
     assert.equal(await $(".librow").count(), 0);
-    assert.equal(await $(".cell.empty").count(), 4);
+    assert.equal(await $(".cell.empty").count(), 1);
     assert.equal(await $("#play").isDisabled(), true);
     assert.equal(await $("#bar").inputValue(), "0");
   };
@@ -83,11 +84,13 @@ try {
   await $("#search").fill("测试");
   assert.equal(await $(".librow").count(), 1);
   await $("#search").fill("");
-  await $('[data-grid="6"]').click();
   await click("multi");
   await row(4).click();
   await row(5).click();
-  await row(4).dragTo(cell(4));
+  const target = await cell(3).boundingBox();
+  await row(4).dragTo(cell(3), {
+    targetPosition: { x: target.width - 8, y: target.height / 2 },
+  });
   assert.equal(await $(".cell:not(.empty)").count(), 6);
   await cell(5).locator(".handle").dragTo(cell(2));
   await cell(2).click();
@@ -112,9 +115,8 @@ try {
   ]);
   await $(".src button").first().click();
   await $(".src button").first().click();
-  await $('[data-grid="4"]').click();
   await empty();
-  await cell(2).evaluate(
+  await cell(0).evaluate(
     (target, bytes) => {
       const dataTransfer = new DataTransfer();
       dataTransfer.items.add(new File([new Uint8Array(bytes)], "dropped.glb"));
@@ -127,11 +129,12 @@ try {
   await row(5).waitFor();
   assert.equal(await $(".cell:not(.empty)").count(), 1);
   assert.equal(
-    await cell(2).locator(".bottom .cut").textContent(),
+    await cell(0).locator(".bottom .cut").textContent(),
     "dropped.glb · V1",
   );
   assert.deepEqual(errors, []);
   await page.close();
+  await checkPanes(browser, server.resolvedUrls.local[0]);
   await checkPrecision(browser, server.resolvedUrls.local[0]);
   await checkVariants(browser, server.resolvedUrls.local[0]);
   await checkLayout(browser, server.resolvedUrls.local[0]);

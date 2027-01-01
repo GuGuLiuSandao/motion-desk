@@ -1,3 +1,4 @@
+import { placeClips } from "./choose.mjs";
 import { strict as assert } from "node:assert";
 import { inputFile } from "./input.mjs";
 
@@ -21,8 +22,8 @@ export async function checkLayout(browser, url) {
     [[...inputFile(1, 3).buffer], [...inputFile(2, 4.7).buffer]],
   );
   await page.goto(url);
-  await $('[data-grid="6"]').click();
   await $("#open").click();
+  await placeClips(page,6);
   await $(".cellPlay").nth(5).waitFor();
   await $("#note").fill("切换版本前的意见");
   await $("#newVer").click();

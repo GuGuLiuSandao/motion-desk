@@ -66,8 +66,8 @@
       <div id="list" aria-label="动作列表"></div>
       <button class="accent" id="place" hidden>放入对比区</button>
       <div id="guide" class="minor">
-        <span>拖动动作放入画面</span>
-        <span>拖动格子标题交换位置</span>
+        <span>拖到中央替换，拖到边缘分屏</span>
+        <span>Shift + 点击多选画面</span>
         <button id="keys" data-i="keys">操作与快捷键 <kbd>?</kbd></button>
       </div>
     </aside>
@@ -101,6 +101,14 @@
           <option value="10">±10 帧</option>
         </select>
         <div class="flex"></div>
+        <button
+          id="clearSelection"
+          hidden
+          title="取消多选（Esc）"
+          data-i="close"
+        >
+          <span></span>
+        </button>
         <span id="cameraInfo" class="minor"></span>
         <button
           id="gridFloor"
@@ -112,10 +120,30 @@
           <span>标签</span></button
         ><button id="reset" title="重置角度和缩放" data-i="reset"></button>
         <div class="tabs" id="layouts">
-          <button data-grid="1" data-i="one">单格</button
-          ><button data-grid="2" data-i="split">双格</button
-          ><button data-grid="4" data-i="four">四格</button
-          ><button data-grid="6" data-i="six">六格</button>
+          <button
+            id="splitRight"
+            data-i="split"
+            title="左右分屏，复制当前画面"
+            aria-label="左右分屏"
+          >
+            <span>左右</span>
+          </button>
+          <button
+            id="splitBelow"
+            data-i="stack"
+            title="上下分屏，复制当前画面"
+            aria-label="上下分屏"
+          >
+            <span>上下</span>
+          </button>
+          <button
+            id="arrange"
+            data-i="arrange"
+            title="均匀排列所有画面"
+            aria-label="均匀排列"
+          >
+            <span>均排</span>
+          </button>
         </div>
       </div>
       <div id="stage">
@@ -154,7 +182,7 @@
             />
           </svg>
           <h1>拖入 GLB，开始评审</h1>
-          <p>同时查看最多 6 段动作，文件仅在本机打开</p>
+          <p>拖到画面边缘分屏，按住 Shift 点击多个画面一起调整</p>
           <button id="welcomeOpen" data-i="folder">选择本地文件</button>
         </div>
         <div id="loading" role="status" hidden>
@@ -341,11 +369,16 @@
     <dialog id="helpDlg">
       <h2>怎样对比动作</h2>
       <p>
-        从动作库拖到任一格，或选中格子再点动作。点「多选」勾选最多 6
-        个，一起拖入。拖动标题交换位置，双击画面放大或返回。
+        把动作或 GLB
+        拖到中央替换，拖到四边分屏。拖动标题到中央交换位置，到边缘移动画面。拖动分隔条调整大小，双击分隔条平分。双击画面放大或返回。
       </p>
       <p>
-        拖动画面旋转，滚轮缩放。联动原速按秒对齐，短动作到尾帧等待。等比联动按完成比例对齐。切回独立会暂停并保留各格位置。
+        Shift +
+        点击添加或移除画面，拖动任一选中画面一起旋转，滚轮一起缩放。空格播放或暂停所选画面，时间轴、速度和逐帧操作同步生效。单击或按
+        Esc 取消多选。意见和标签只作用于焦点格。
+      </p>
+      <p>
+        联动原速按秒对齐，短动作到尾帧等待。等比联动按完成比例对齐。切回独立会暂停并保留各格位置。
       </p>
       <dl class="shortcuts">
         <dt>当前范围播放 / 全部播放</dt>
@@ -367,7 +400,7 @@
         <dt>上一条 / 下一条已保存意见</dt>
         <dd>[ / ]</dd>
         <dt>选格 · 搜索 · 收起动作库</dt>
-        <dd>1 – 6　 /　 \</dd>
+        <dd>1 – 9　 /　 \</dd>
         <dt>新建意见 / 保存到本机</dt>
         <dd>N / Ctrl + Enter</dd>
       </dl>
