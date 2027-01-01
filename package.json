@@ -7,16 +7,17 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "vite build",
     "desktop": "tauri dev",
-    "bundle": "npm run cli && tauri build --bundles app",
+    "bundle": "node scripts/release.mjs app",
     "tauri": "tauri",
     "test": "node tests/review.mjs",
     "test:preview": "npm run build && node tests/review.mjs --dist",
-    "build:desktop": "npm run build && cargo build --release --locked -p motion-bridge -p motion-desk --features motion-desk/custom-protocol",
+    "build:desktop": "node scripts/release.mjs desktop",
     "test:desktop": "npm run build:desktop && node tests/desktop.mjs",
     "test:capture": "node tests/capture.mjs",
     "format": "prettier --write src index.html tests",
-    "bundle:windows": "npm run cli && tauri build --bundles nsis",
-    "cli": "cargo build --release -p motion-bridge"
+    "bundle:windows": "node scripts/release.mjs nsis",
+    "cli": "node scripts/release.mjs cli",
+    "verify:release": "node scripts/release.mjs verify"
   },
   "dependencies": {
     "@noble/hashes": "^2.0.1",
@@ -30,5 +31,6 @@
     "playwright-core": "^1.56.1",
     "prettier": "^3.6.0",
     "vite": "^7.3.0"
-  }
+  },
+  "license": "MIT"
 }

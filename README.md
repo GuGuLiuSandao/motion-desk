@@ -2,9 +2,16 @@
 
 面向人物、物件和骨骼动作的本地 GLB 审阅工具。可拖入多个文件，自由分屏查看动作、对比版本、写修改意见。无需 Godot、Blender、游戏仓库或在线账号。
 
-## 直接体验
+## 快速开始
 
-Windows 用 [motion-desk.exe](target/release/motion-desk.exe)，macOS 用 [动览.app](target/release/bundle/macos/动览.app)。这些是本机构建产物。启动时工作台为空，点「打开 GLB」或从本地拖入文件。
+源码仓库不附带模型和安装包。使用 Node.js 22.12+ 在仓库根目录执行以下命令，然后打开终端显示的本地地址。
+
+```sh
+npm ci
+npm run dev
+```
+
+桌面版需要 Rust 和系统依赖，详见[开发和打包](#开发和打包)。启动时工作台为空，点「打开 GLB」或直接拖入自己的模型。
 
 1. 通过「打开 GLB」首次打开单个文件时预览前四段，也可以直接拖入一段。动作库里点「多选」或按住 Shift 点击条目，按顺序勾选后拖入，或点「加入对比」用选中的动作重新排列并一起播放。
 2. 默认独立播放。单选时格内播放键和底部细进度条控制这一格。空格控制当前范围，Shift + 空格暂停所有可见格，全部暂停后再按一次会从各自的位置播放。
@@ -83,6 +90,8 @@ Windows 用 [motion-desk.exe](target/release/motion-desk.exe)，macOS 用 [动�
 | `npm run dev` | 仅预览浏览器界面 |
 | `npm run bundle` | 在 Mac 打包到 target/release/bundle/macos |
 | `npm run bundle:windows` | 在 Windows 打包到 target/release/bundle/nsis |
+| `npm run cli` | 单独构建命令行工具 motionctl |
+| `npm run verify:release` | 重新检查本机打包结果中的构建路径及附带的许可文件 |
 | `cargo test --workspace` | 验证 GLB 目录、动作选择及 SQLite 标签和意见的隔离与重开 |
 | `npm test` | 用本机 Chrome 验证完整评审流程、文件跟随、布局、不同屏幕倍率下的 WebGL 画布边界。设置 BROWSER_CHANNEL 为 msedge 可换用 Edge |
 | `npm run test:preview` | 重新构建 dist，并在本机回环地址对正式前端运行同一套浏览器测试 |
@@ -102,6 +111,14 @@ npm run test:desktop
 ```
 
 [测试骨骼模型](tests/performer.mjs) 由代码生成，含 0.8、1.6、2.4、4、1.2、3.2 秒六段动作。桌面测试通过进程级 `MOTION_DESK_DATA_DIR` 和独立 WebView2 目录隔离数据，生成的测试 GLB、状态 JSON 和数据库都在忽略的 `test-results/` 下。自测入口只编入 Windows 测试构建。浏览器用内存生成的文件。启动工作台不附带示例或业务素材。
+
+### 分发前检查
+
+请使用上表的 npm 发布命令。它们在编译时重映射本机用户目录、源码目录、构建目录和 Rust 工具链路径，再检查最终可执行文件。直接调用 `cargo build --release` 或 `tauri build` 会绕过这些步骤。开发缓存、调试文件和日志仍可能包含本机路径，请勿直接分发整个项目目录或 `target/`。
+
+- macOS 分发 `target/release/bundle/macos/动览.app`。本地构建默认使用临时签名，面向其他 Mac 正式发行还需配置 Developer ID 签名与 Apple 公证。
+- Windows 分发 `target/release/bundle/nsis/` 内的安装包。路径检查包含打包前的可执行文件。
+- 单独分发 `target/release/motionctl`、`motionctl.exe` 或 `motion-desk.exe` 时，附带同目录的 `THIRD_PARTY_NOTICES.txt`。网页发行时保留整个 `dist/` 目录及其中的声明文件。
 
 ## 结构
 
@@ -129,3 +146,7 @@ target/release/motionctl refresh /path/to/new-version.glb --compare
 - `--tag` 向选中条目追加标签，可重复。桌面版写入本机 SQLite。使用 `--watch` 跟随最近一次 show 的同路径文件，保存新内容后按同名片段更新。可在窗口内取消跟随。正在输入反馈时暂缓自动刷新。
 - `refresh` 适用于另存的新版文件。先选中要更新的文件所在格，再用它替换该模型的当前预览。保留角度、相对进度和上一版，`--compare` 临时打开左旧右新的双格，Esc 返回原布局。新版应保留当前展示的片段名。
 - `status` 返回 JSON，包括焦点、格号、文件名、版本号、动作、标签、联动方式、播放区间以及意见条数，不含意见正文。命令执行成功时返回工作台的确认，失败时退出码非零。通信在本机应用数据目录完成，不开放网络端口。
+
+## 许可证
+
+Motion Desk 的原创代码使用 [MIT 许可证](LICENSE)。第三方组件的许可、版权和源码获取方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。模型、动画及其导出内容沿用各自的授权。

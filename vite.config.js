@@ -1,8 +1,19 @@
+import { writeNotices } from "./scripts/notices.mjs";
+import { join } from "node:path";
 import { defineConfig } from "vite";
 
 export default defineConfig({
   // A Rust build writes generated HTML into target. It must not trigger a
   // reload (and lose an in-progress review) in the dev workbench.
+  plugins: [
+    {
+      name: "motion-desk-notices",
+      apply: "build",
+      writeBundle({ dir }) {
+        writeNotices(join(dir, "THIRD_PARTY_NOTICES.txt"));
+      },
+    },
+  ],
   server: {
     watch: {
       ignored: ["**/target/**", "**/test-results/**", "**/src-tauri/gen/**"],
